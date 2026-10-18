@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gx-cli"
+version = "0.1.0"
+description = "Resource-aware local-vs-cloud CLI dispatcher for metagenomics powered by Galaxy Europe"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+authors = [{ name = "Luqman Malik" }]
+dependencies = [
+    "typer>=0.24",
+    "bioblend>=1.9.0",
+    "psutil>=5.9",
+    "prompt_toolkit>=3.0.48",
+    "rich>=13.0",
+    "keyring>=25.0",
+    "platformdirs>=4.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "hypothesis>=6.0"]
+
+[project.scripts]
+gx = "gx.cli:main"
+gx-kraken2 = "gx.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["live: opt-in live tests against usegalaxy.eu"]
