@@ -205,3 +205,408 @@ def _extract_param_options(inputs: list[dict[str, Any]], target_param: str) -> l
     return []
 
 
+def parse_bracken_entries(rows: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """Normalize bracken_databases options with family/version/read_length hints."""
+    entries: list[dict[str, Any]] = []
+    for row in rows:
+        label = row["label"]
+        ver_m = _VERSION_RE.search(label) or re.search(r"(\d{4}-\d{2}-\d{2})", label)
+        rl_m = _READ_LEN_RE.search(label)
+        entries.append(
+            {
+                "id": row["value"],
+                "label": label,
+                "version": ver_m.group(1) if ver_m else None,
+                "read_length": int(rl_m.group(1)) if rl_m else None,
+            }
+        )
+    return entries
+
+
+def enrich_database_entry(
+    tool_name: str,
+    db_id: str,
+    label: str,
+    bracken_entries: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Infer alias, disk footprint, RAM estimate, and matching Bracken DBs from label/ID."""
+    combined = f"{db_id} {label}".lower()
+    normalized = re.sub(r"([a-z])[\s_-]+0?(8|16)(?:gb)?(?![a-z0-9])", r"\1-\2", combined)
+    disk_gb: float | None = None
+    alias_base: str | None = None
+
+    for pattern, size_gb, slug in _CURATED_FAMILY_DISK_GB:
+        if re.search(rf"(?<![a-z]){re.escape(pattern)}(?![a-z-]|0?8|16)", normalized):
+            disk_gb = size_gb
+            alias_base = slug
+            break
+
+    if tool_name == "kraken2":
+        capped = _CAPPED_RE.search(label)
+        if capped:
+            cap_val = float(capped.group(1))
+            disk_gb = min(disk_gb, cap_val) if disk_gb else cap_val
+
+    if tool_name == "metaphlan" and disk_gb is None:
+        disk_gb = 22.0
+    elif tool_name == "humann" and disk_gb is None:
+        disk_gb = 45.0
+
+    est_ram = round(1.25 * disk_gb + 0.5, 1) if disk_gb is not None else None
+    if tool_name == "metaphlan":
+        est_ram = 22.0
+    elif tool_name == "humann":
+        est_ram = 32.0
+
+    ver_m = (
+        _VERSION_RE.search(label)
+        or re.search(r"(\d{4}-\d{2}-\d{2})", db_id)
+        or re.search(r"\((\d{4}(?:-\d{2})?)\)", label)
+    )
+    version = ver_m.group(1) if ver_m else None
+
+    matching_bracken: list[dict[str, Any]] = []
+    if tool_name == "kraken2" and bracken_entries and alias_base:
+        fam_re = re.compile(rf"(?<![a-z0-9-]){re.escape(alias_base)}(?![a-z0-9-])")
+        for b in bracken_entries:
+            bl = b["label"].lower()
+            if fam_re.search(bl) and (not version or not b["version"] or version == b["version"]):
+                matching_bracken.append(b)
+
+    return {
+        "db_id": db_id,
+        "alias_base": alias_base,
+        "version": version,
+        "label": label,
+        "est_disk_gb": disk_gb,
+        "est_ram_gb": est_ram,
+        "bracken_matches": matching_bracken,
+    }
+
+
+def _assign_unique_aliases(enriched: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Assign clean unique aliases, giving newest version the bare slug."""
+    by_base: dict[str, list[dict[str, Any]]] = {}
+    for item in enriched:
+        base = item.get("alias_base")
+        if base:
+            by_base.setdefault(base, []).append(item)
+
+    seen_aliases: set[str] = set()
+    for base, items in by_base.items():
+        items.sort(key=lambda x: (x.get("version") or "", x["db_id"]), reverse=True)
+        for idx, item in enumerate(items):
+            if idx == 0 and base not in seen_aliases:
+                candidate = base
+            else:
+                suffix = item.get("version") or str(idx + 1)
+                candidate = f"{base}@{suffix}"
+                if candidate in seen_aliases:
+                    candidate = f"{base}@{suffix}-{item['db_id'][:6]}"
+            item["alias"] = candidate
+            seen_aliases.add(candidate)
+    for item in enriched:
+        item.setdefault("alias", None)
+    return enriched
+
+
+def sync_cache(
+    *,
+    server: str | None = None,
+    with_histories: bool = True,
+    paths: GxPaths | None = None,
+) -> dict[str, Any]:
+    """Fetch tool IDs, CVMFS DB lists, and optional histories from Galaxy into cache."""
+    import requests
+
+    paths = paths or get_paths()
+    paths.ensure_dirs()
+    config = load_config(paths)
+    server_url = normalize_server_url(server or str(config.get("active_server", DEFAULT_SERVER_URL)))
+
+    def _http_get_with_retry(session: requests.Session, url: str, params: dict[str, str] | None = None) -> requests.Response:
+        last_resp: requests.Response | None = None
+        for attempt in range(4):
+            try:
+                resp = session.get(url, params=params, timeout=15)
+                if resp.status_code not in {429, 502, 503, 504}:
+                    return resp
+                last_resp = resp
+            except requests.RequestException:
+                if attempt >= 3:
+                    raise
+            time.sleep(1.0 * (2**attempt))
+        assert last_resp is not None
+        return last_resp
+
+    def fetch_tool(spec: ToolSpec) -> tuple[ToolSpec, str | None, list[dict[str, str]]]:
+        with requests.Session() as session:
+            session.headers["User-Agent"] = f"gx-cli/{__version__}"
+            r = _http_get_with_retry(session, f"{server_url}/api/tools", params={"q": spec.query})
+            r.raise_for_status()
+            tool_id = resolve_latest_tool_id(extract_tool_ids(r.json()), spec.repo_prefix)
+            options: list[dict[str, str]] = []
+            if tool_id and spec.db_param:
+                encoded = quote(tool_id, safe="")
+                rd = _http_get_with_retry(session, f"{server_url}/api/tools/{encoded}", params={"io_details": "true"})
+                if rd.status_code == 200:
+                    options = _extract_param_options(rd.json().get("inputs", []), spec.db_param)
+            if not options and spec.data_table:
+                rt = _http_get_with_retry(session, f"{server_url}/api/tool_data/{spec.data_table}")
+                if rt.status_code == 200:
+                    for row in rt.json().get("fields", []):
+                        if isinstance(row, list) and len(row) >= 2:
+                            options.append({"value": str(row[0]), "label": str(row[1])})
+            return spec, tool_id, options
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(fetch_tool, TARGET_TOOLS))
+
+    raw_dbs_by_tool: dict[str, list[dict[str, str]]] = {}
+    resolved_tools: dict[str, str] = {}
+    for spec, tid, opts in results:
+        if tid:
+            resolved_tools[spec.name] = tid
+        if opts:
+            raw_dbs_by_tool[spec.name] = opts
+
+    bracken_parsed = parse_bracken_entries(raw_dbs_by_tool.get("bracken", []))
+    now = int(time.time())
+
+    db_rows_by_tool: dict[str, list[dict[str, Any]]] = {}
+    for tool_name, opts in raw_dbs_by_tool.items():
+        enriched = [
+            enrich_database_entry(
+                tool_name,
+                opt["value"],
+                opt["label"],
+                bracken_parsed if tool_name == "kraken2" else None,
+            )
+            for opt in opts
+        ]
+        db_rows_by_tool[tool_name] = _assign_unique_aliases(enriched)
+
+    cached_histories: list[dict[str, Any]] = []
+    if with_histories:
+        api_key, _ = load_api_key(server_url, paths=paths)
+        if api_key:
+            with make_client(server_url, api_key) as gi:
+                hist_list = retry_galaxy_call(lambda: gi.histories.get_histories(deleted=False))
+                for h in hist_list[:50]:
+                    cached_histories.append(
+                        {
+                            "history_id": str(h["id"]),
+                            "name": str(h.get("name") or "Unnamed"),
+                            "size_bytes": h.get("size"),
+                        }
+                    )
+
+    with connect_catalog(paths.catalog_db) as conn:
+        conn.execute("DELETE FROM tools WHERE server_url = ?", (server_url,))
+        for name, tid in resolved_tools.items():
+            ver = tid.rsplit("/", 1)[-1]
+            conn.execute(
+                "INSERT INTO tools (server_url, name, tool_id, version, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (server_url, name, tid, ver, now),
+            )
+
+        conn.execute("DELETE FROM databases WHERE server_url = ?", (server_url,))
+        for tool_name, entries in db_rows_by_tool.items():
+            for entry in entries:
+                conn.execute(
+                    """
+                    INSERT INTO databases (server_url, tool_name, db_id, alias, label, est_disk_gb, est_ram_gb, bracken_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        server_url,
+                        tool_name,
+                        entry["db_id"],
+                        entry["alias"],
+                        entry["label"],
+                        entry["est_disk_gb"],
+                        entry["est_ram_gb"],
+                        json.dumps(entry["bracken_matches"]),
+                        now,
+                    ),
+                )
+
+        if with_histories and cached_histories:
+            conn.execute("DELETE FROM histories WHERE server_url = ?", (server_url,))
+            for h in cached_histories:
+                conn.execute(
+                    "INSERT OR REPLACE INTO histories (server_url, history_id, name, size_bytes, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    (server_url, h["history_id"], h["name"], h["size_bytes"], now),
+                )
+
+    completion_dbs: dict[str, list[dict[str, str]]] = {}
+    for tool_name, entries in db_rows_by_tool.items():
+        items: list[dict[str, str]] = []
+        for entry in entries:
+            ram_str = f"~{entry['est_ram_gb']:.0f} GB RAM" if entry["est_ram_gb"] else "RAM unknown"
+            disk_str = f"~{entry['est_disk_gb']:.1f} GB" if entry["est_disk_gb"] else "size unknown"
+            help_text = f"{disk_str} | {ram_str} | {entry['label'][:55]}"
+            val = entry["alias"] or entry["db_id"]
+            items.append({"value": val, "raw_id": entry["db_id"], "help": help_text})
+        completion_dbs[tool_name] = items
+
+    index_payload = {
+        "updated_at": now,
+        "server_url": server_url,
+        "local_kraken2": bool(shutil.which("kraken2")),
+        "dbs": completion_dbs,
+        "tools": [{"value": name, "help": tid} for name, tid in sorted(resolved_tools.items())],
+        "histories": [{"value": h["history_id"], "help": h["name"]} for h in cached_histories],
+    }
+    tmp_idx = paths.cache_dir / f".completion_index.{os.getpid()}.json"
+    tmp_idx.write_text(json.dumps(index_payload, indent=2), encoding="utf-8")
+    os.replace(tmp_idx, paths.completion_index)
+
+    return {
+        "server_url": server_url,
+        "tools_count": len(resolved_tools),
+        "databases_count": sum(len(v) for v in db_rows_by_tool.values()),
+        "kraken2_dbs_count": len(db_rows_by_tool.get("kraken2", [])),
+        "histories_count": len(cached_histories),
+    }
+
+
+def list_cached_databases(
+    tool_name: str = "kraken2",
+    *,
+    server: str | None = None,
+    paths: GxPaths | None = None,
+) -> list[dict[str, Any]]:
+    """Query cached databases for a tool from catalog.sqlite."""
+    paths = paths or get_paths()
+    if not paths.catalog_db.exists():
+        return []
+    config = load_config(paths)
+    server_url = normalize_server_url(server or str(config.get("active_server", DEFAULT_SERVER_URL)))
+    with connect_catalog(paths.catalog_db) as conn:
+        rows = conn.execute(
+            """
+            SELECT db_id, alias, label, est_disk_gb, est_ram_gb, bracken_json
+            FROM databases
+            WHERE server_url = ? AND tool_name = ?
+            ORDER BY COALESCE(est_ram_gb, 9999), alias, db_id
+            """,
+            (server_url, tool_name),
+        ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["bracken_matches"] = json.loads(d.pop("bracken_json") or "[]")
+            out.append(d)
+        return out
+
+
+def resolve_db_identifier(
+    db_arg: str,
+    tool_name: str = "kraken2",
+    *,
+    server: str | None = None,
+    paths: GxPaths | None = None,
+) -> dict[str, Any] | None:
+    """Resolve an alias (e.g. standard-8) or exact Galaxy DB ID from catalog.sqlite."""
+    paths = paths or get_paths()
+    if not paths.catalog_db.exists():
+        return None
+    config = load_config(paths)
+    server_url = normalize_server_url(server or str(config.get("active_server", DEFAULT_SERVER_URL)))
+    with connect_catalog(paths.catalog_db) as conn:
+        row = conn.execute(
+            """
+            SELECT db_id, alias, label, est_disk_gb, est_ram_gb, bracken_json
+            FROM databases
+            WHERE server_url = ? AND tool_name = ? AND (LOWER(alias) = LOWER(?) OR db_id = ?)
+            LIMIT 1
+            """,
+            (server_url, tool_name, db_arg, db_arg),
+        ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["bracken_matches"] = json.loads(d.pop("bracken_json") or "[]")
+        return d
+
+
+def get_tool_id(
+    tool_name: str,
+    *,
+    server: str | None = None,
+    paths: GxPaths | None = None,
+) -> str | None:
+    """Look up the cached Galaxy tool ID for tool_name on server."""
+    paths = paths or get_paths()
+    if not paths.catalog_db.exists():
+        return None
+    config = load_config(paths)
+    server_url = normalize_server_url(server or str(config.get("active_server", DEFAULT_SERVER_URL)))
+    with connect_catalog(paths.catalog_db) as conn:
+        row = conn.execute(
+            "SELECT tool_id FROM tools WHERE server_url = ? AND name = ? LIMIT 1",
+            (server_url, tool_name),
+        ).fetchone()
+        return str(row["tool_id"]) if row else None
+
+
+def list_cached_tools(
+    *,
+    server: str | None = None,
+    paths: GxPaths | None = None,
+) -> list[dict[str, str]]:
+    """Return cached resolved tools from catalog.sqlite."""
+    paths = paths or get_paths()
+    if not paths.catalog_db.exists():
+        return []
+    config = load_config(paths)
+    server_url = normalize_server_url(server or str(config.get("active_server", DEFAULT_SERVER_URL)))
+    with connect_catalog(paths.catalog_db) as conn:
+        rows = conn.execute(
+            "SELECT name, tool_id, version FROM tools WHERE server_url = ? ORDER BY name",
+            (server_url,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+DEFAULT_CACHE_TTL_SECONDS = 7 * 86400
+
+
+def is_cache_stale(
+    *,
+    server: str | None = None,
+    ttl_seconds: int = DEFAULT_CACHE_TTL_SECONDS,
+    paths: GxPaths | None = None,
+) -> bool:
+    """Return True when local catalog cache is missing, for another server, or older than ttl_seconds."""
+    paths = paths or get_paths()
+    if not paths.catalog_db.exists() or not paths.completion_index.exists():
+        return True
+    config = load_config(paths)
+    server_url = normalize_server_url(server or str(config.get("active_server", DEFAULT_SERVER_URL)))
+    try:
+        idx = json.loads(paths.completion_index.read_text(encoding="utf-8"))
+        if idx.get("server_url") != server_url:
+            return True
+        updated_at = int(idx.get("updated_at") or 0)
+        if (time.time() - updated_at) > ttl_seconds:
+            return True
+    except (OSError, ValueError, TypeError):
+        return True
+    return len(list_cached_databases("kraken2", server=server_url, paths=paths)) == 0
+
+
+def ensure_cache_fresh(
+    *,
+    server: str | None = None,
+    ttl_seconds: int = DEFAULT_CACHE_TTL_SECONDS,
+    paths: GxPaths | None = None,
+) -> bool:
+    """Auto-sync Galaxy metadata when missing or expired; returns True if a sync ran."""
+    paths = paths or get_paths()
+    if not is_cache_stale(server=server, ttl_seconds=ttl_seconds, paths=paths):
+        return False
+    sync_cache(server=server, with_histories=False, paths=paths)
+    return True
+
