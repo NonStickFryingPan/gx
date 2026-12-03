@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>gx-* Architecture Diagram</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 2rem;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+    }
+    main {
+      max-width: 1200px;
+      margin: 0 auto;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 1.5rem 2rem;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+    }
+    h1 {
+      margin: 0 0 0.25rem;
+      font-size: 1.25rem;
+    }
+    p {
+      margin: 0 0 1.5rem;
+      color: #475569;
+      font-size: 0.95rem;
+    }
+    .mermaid {
+      display: flex;
+      justify-content: center;
+      overflow-x: auto;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>gx-*: A CLI Toolkit for Metagenomics</h1>
+    <p>Implemented PoC Architecture v2.1 (Auth, Smart Dispatch, Galaxy Compute, &amp; Offline Visualization)</p>
+    <pre class="mermaid">
+flowchart TD
+    User["User Terminal (gx or gx-kraken2 Drop-In Alias)\nPlug-and-Play PATH Shim / Shipped via pipx"] --> CLI["1. Typer-Slim Lazy CLI (<35ms Import)\nAuto-Syncs Stale Cache + Sub-50ms Tab Completion"]
+
+    CLI --> TTY{"TTY and Missing Args\nor --pick Flag?"}
+    TTY -- "Yes" --> Picker["2. Fuzzy Picker (prompt_toolkit or PATH fzf)\nSearch 33 DBs, Auto-Paired FASTQs, Safe RAM Verdict"]
+    TTY -- "No (Script / Non-TTY)" --> FailCheck{"Required Flags\nProvided?"}
+    FailCheck -- "No" --> Exit2["Fail Fast (Exit Code 2)\nPrint Missing Flag Hint"]
+    FailCheck -- "Yes" --> Probe
+    Picker --> Probe
+
+    Probe["3. Local Resource Probe\npsutil RAM + cgroup v1/v2 + disk_usage + WSL2 Check"] --> Preflight["4. Tier 1 Local Pre-Flight (Pure Python)\nSample 4KB-2MB FASTQ: Integrity, Phred, Read IDs"]
+    Preflight --> Algo["5. Deterministic Dispatch Engine\nUsable RAM, Disk, DB Size (up to 644 GB), Runner, Co-Location"]
+
+    Algo -- "Fit Locally / --force-local" --> LocalNative["6A. Local Native Kraken2\nWrites --output to file or devnull"]
+    Algo -- "Heavy Step (Kraken2)\nOffload to Cloud" --> AuthCheck{"Valid Galaxy API Key\nin Keyring / 0600 File?"}
+    AuthCheck -- "Missing (TTY)" --> AutoAuth["Inline Auth Onboarding (/user/api_key or --password)\nStores Key in OS Keyring or 0600 XDG File"]
+    AuthCheck -- "Present" --> StageSelect
+    AutoAuth --> StageSelect{"6B. Input Source Type?"}
+
+    StageSelect -- "Cloud Accession\n(--sra / --ena)" --> ENA["ENA Portal API Lookup\nftp:// URLs -> Galaxy POST /api/tools/fetch"]
+    ENA -- "No ENA URLs / Error" --> Fasterq["Galaxy fasterq_dump Fallback\nUnwrap list:paired Collection"]
+    StageSelect -- "Local FASTQ\n(Deterministic gzip mtime=0)" --> Dedup{"4MiB SHA-256 Match\nin state.db + Galaxy?"}
+    Dedup -- "Hit (0B Upload)" --> CopyHDA["Zero-Byte copy_dataset\ninto gx-run History"]
+    Dedup -- "Miss" --> Tus["BioBlend Two-Step Tus Upload\n5MB Chunks (url_storage.close) -> gx-inputs"]
+    Tus --> CopyHDA
+    ENA --> PairCol["Create Galaxy paired Collection\n(create_dataset_collection)"]
+    Fasterq --> PairCol
+    CopyHDA --> PairCol
+
+    PairCol --> GalaxyExec["7. Galaxy Europe Compute (usegalaxy.eu)\niuc/kraken2 + CVMFS (>8TB, 0MB Local DB) + Optional Bracken"]
+    GalaxyExec --> Poll["Adaptive Poller + 502/503/504/Chunked Retries\nElapsed Timer | Ctrl+C Detach (exit 130) -> gx attach"]
+    Poll --> JobCheck{"Job and Dataset\nState == ok?"}
+    JobCheck -- "Failed" --> KeepFail["Preserve Failed History\nClean via gx clean --failed"]
+    JobCheck -- "Succeeded" --> Download["8. Atomic .part Download\nCompact .report (+ .bracken.tsv)"]
+
+    LocalNative --> LocalPost
+    Download --> LocalPost["9. Tier 1 Local Post-Processing (Pure Python)\nRich Taxa Table, Shannon/Simpson Diversity, TSV, Offline gx viz HTML"]
+    LocalPost --> Consent{"10. Consent Retry Prompt [1-4]\nPurge Remote Intermediates?"}
+    Consent -- "Yes / Always (auth config)" --> Purge["delete_dataset(purge=True)\nFree 250 GB Galaxy Quota"]
+    Consent -- "No / Remind Later /\nNon-TTY Default" --> KeepRemote["Keep Remote Files\nLog Reminder -> gx clean --reminded"]
+    Purge --> StateDB["11. Persist to SQLite (state.db)\nRuns, Dispatch Decisions, SHA-256 Checksums & Provenance"]
+    KeepRemote --> StateDB
+    </pre>
+  </main>
+  <script type="module">
+    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+    mermaid.initialize({ startOnLoad: true, theme: 'default' });
+  </script>
+</body>
+</html>
