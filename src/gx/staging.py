@@ -162,3 +162,315 @@ def ensure_gzip_staged(path: Path, paths: GxPaths | None = None) -> tuple[Path, 
     return staged, True
 
 
+def upload_local_fastq_with_dedup(
+    gi: Any,
+    *,
+    server_url: str,
+    inputs_history_id: str,
+    local_path: Path,
+    display_name: str,
+    paths: GxPaths,
+) -> tuple[str, bool]:
+    """Upload a local FASTQ.gz via two-step Tus (or reuse live SHA-256 match). Returns (hda_id, cached)."""
+    from bioblend import ConnectionError as BioBlendConnectionError
+    from tusclient.exceptions import TusCommunicationError
+    import requests
+
+    sha = compute_sha256(local_path)
+    file_size = local_path.stat().st_size
+
+    hit = state.lookup_dataset_cache(paths.state_db, server_url, sha)
+    if hit:
+        try:
+            ds = retry_galaxy_call(lambda: gi.histories.show_dataset(hit["history_id"], hit["galaxy_dataset_id"]))
+            if (
+                not ds.get("deleted")
+                and not ds.get("purged")
+                and ds.get("state") == "ok"
+                and int(ds.get("file_size") or -1) == file_size
+            ):
+                return str(hit["galaxy_dataset_id"]), True
+        except BioBlendConnectionError:
+            pass
+
+    tus_store = str(paths.tus_dir / f"{sha[:16]}.tus")
+    try:
+        uploader = gi.get_tus_uploader(
+            str(local_path),
+            storage=tus_store,
+            chunk_size=5_000_000,
+        )
+    except BioBlendConnectionError as exc:
+        if getattr(exc, "status_code", None) in {404, 410}:
+            Path(tus_store).unlink(missing_ok=True)
+            uploader = gi.get_tus_uploader(
+                str(local_path),
+                storage=tus_store,
+                chunk_size=5_000_000,
+            )
+        else:
+            raise
+
+    from rich.progress import BarColumn, DownloadColumn, Progress, TextColumn, TransferSpeedColumn
+
+    upload_done = False
+    try:
+        with Progress(
+            TextColumn("[bold blue]{task.description}"),
+            BarColumn(),
+            DownloadColumn(),
+            TransferSpeedColumn(),
+        ) as progress:
+            delays = (5, 15, 30)
+            task = progress.add_task(f"Uploading {display_name}", total=file_size, completed=uploader.offset)
+            while uploader.offset < file_size:
+                for attempt in range(1, len(delays) + 2):
+                    try:
+                        uploader.upload_chunk()
+                        progress.update(task, description=f"Uploading {display_name}", completed=uploader.offset)
+                        break
+                    except (TusCommunicationError, requests.exceptions.RequestException) as exc:
+                        if attempt > len(delays):
+                            raise StagingError(f"Tus upload failed for {display_name}: {exc}") from exc
+                        delay = delays[attempt - 1]
+                        progress.update(task, description=f"Retrying {display_name} in {delay}s ({attempt}/{len(delays)})...")
+                        time.sleep(delay)
+                        try:
+                            uploader.offset = uploader.get_offset()
+                        except (TusCommunicationError, requests.exceptions.RequestException):
+                            pass
+
+        fetch_res = retry_galaxy_call(
+            lambda: gi.tools.post_to_fetch(
+                str(local_path),
+                inputs_history_id,
+                uploader.session_id,
+                file_name=display_name,
+                file_type="fastqsanger.gz",
+                to_posix_lines=False,
+                auto_decompress=False,
+            )
+        )
+        hda_id = _extract_fetched_hda_id(fetch_res)
+        wait_for_dataset_ok(gi, inputs_history_id, hda_id)
+        upload_done = True
+        state.upsert_dataset_cache(paths.state_db, server_url, sha, hda_id, inputs_history_id, display_name, file_size)
+        return hda_id, False
+    finally:
+        url_storage = getattr(uploader, "url_storage", None)
+        if url_storage is not None and hasattr(url_storage, "close"):
+            url_storage.close()
+        if upload_done:
+            Path(tus_store).unlink(missing_ok=True)
+
+
+def _extract_fetched_hda_id(fetch_res: dict[str, Any]) -> str:
+    outputs = fetch_res.get("outputs") or []
+    if not outputs:
+        raise StagingError(f"Galaxy fetch returned no output datasets: {fetch_res}")
+    return str(outputs[0]["id"])
+
+
+def wait_for_dataset_ok(
+    gi: Any,
+    history_id: str,
+    dataset_id: str,
+    *,
+    label: str = "Galaxy dataset",
+    poll_s: float = 2.0,
+) -> dict[str, Any]:
+    """Poll Galaxy dataset until state == 'ok'."""
+    from rich.console import Console
+
+    started = time.monotonic()
+    with Console(stderr=True).status(f"Staging {label} ({dataset_id})...") as status:
+        while True:
+            ds = retry_galaxy_call(lambda: gi.histories.show_dataset(history_id, dataset_id))
+            st = str(ds.get("state") or "queued")
+            elapsed = int(time.monotonic() - started)
+            status.update(
+                f"Staging {label} ([cyan]{dataset_id}[/cyan]) state: [bold]{st}[/bold] | "
+                f"{elapsed // 60:02d}:{elapsed % 60:02d} (Ctrl+C to abort)"
+            )
+            if st == "ok":
+                return ds
+            if st in {"error", "failed_metadata", "discarded"}:
+                raise StagingError(f"Galaxy dataset {dataset_id} failed in state {st!r}: {ds.get('misc_info', '')}")
+            time.sleep(poll_s)
+            poll_s = min(15.0, poll_s * 1.5)
+
+
+def resolve_ena_fastq_urls(accession: str) -> dict[str, Any] | None:
+    """Query ENA Portal API for direct FASTQ URLs, MD5s, and layout."""
+    import requests
+
+    try:
+        r = requests.get(
+            "https://www.ebi.ac.uk/ena/portal/api/filereport",
+            params={
+                "accession": accession.strip(),
+                "result": "read_run",
+                "fields": "run_accession,fastq_ftp,fastq_md5,fastq_bytes,library_layout",
+                "format": "json",
+            },
+            timeout=(10, 20),
+        )
+        if r.status_code != 200:
+            return None
+        rows = r.json()
+    except (requests.RequestException, ValueError):
+        return None
+
+    if not isinstance(rows, list) or not rows:
+        return None
+    row = rows[0]
+    raw_ftp = (row.get("fastq_ftp") or "").strip()
+    if not raw_ftp:
+        return None
+    raw_urls = [u.strip() for u in raw_ftp.split(";")]
+    raw_md5s = [m.strip() for m in (row.get("fastq_md5") or "").split(";")] if row.get("fastq_md5") else []
+    entries: list[tuple[str, str]] = []
+    for idx, u in enumerate(raw_urls):
+        if not u:
+            continue
+        url = u if "://" in u else f"ftp://{u.lstrip('/')}"
+        md5 = raw_md5s[idx] if idx < len(raw_md5s) else ""
+        entries.append((url, md5))
+    if not entries:
+        return None
+    layout = (row.get("library_layout") or "").upper()
+
+    mate_re = re.compile(r"_(?:R)?([12])(?:\.(?:fastq|fq)(?:\.gz|\.bz2)?)$", re.IGNORECASE)
+    if len(entries) >= 2:
+        mates: dict[str, tuple[str, str]] = {}
+        unpaired: list[tuple[str, str]] = []
+        for url, md5 in entries:
+            m = mate_re.search(url.rsplit("/", 1)[-1])
+            if m and m.group(1) not in mates:
+                mates[m.group(1)] = (url, md5)
+            else:
+                unpaired.append((url, md5))
+        if layout == "SINGLE" and len(entries) == 3 and unpaired:
+            entries = [unpaired[0]]
+        elif "1" in mates and "2" in mates:
+            entries = [mates["1"], mates["2"]]
+
+    return {
+        "accession": row.get("run_accession", accession),
+        "urls": [u for u, _ in entries],
+        "md5s": [m for _, m in entries],
+        "layout": layout,
+    }
+
+
+def fetch_ena_urls_to_galaxy(
+    gi: Any,
+    history_id: str,
+    ena_info: dict[str, Any],
+) -> tuple[list[str], bool]:
+    """Ingest ENA FASTQ URLs directly via Galaxy POST /api/tools/fetch (0 MB client upload)."""
+    urls: list[str] = ena_info["urls"]
+    md5s: list[str] = ena_info.get("md5s", [])
+    elements = []
+    for idx, url in enumerate(urls):
+        fname = url.rsplit("/", 1)[-1]
+        ext = "fastqsanger.gz" if fname.lower().endswith(".gz") else "fastqsanger"
+        elem: dict[str, Any] = {
+            "src": "url",
+            "url": url,
+            "ext": ext,
+            "to_posix_lines": False,
+            "name": fname,
+        }
+        if idx < len(md5s) and md5s[idx]:
+            elem["MD5"] = md5s[idx]
+        elements.append(elem)
+
+    payload = {
+        "history_id": history_id,
+        "targets": [{"destination": {"type": "hdas"}, "elements": elements}],
+        "auto_decompress": False,
+    }
+    res = retry_galaxy_call(lambda: gi.tools._post(payload, url=f"{gi.url}/tools/fetch"))
+    outputs = res.get("outputs") or []
+    if len(outputs) < len(urls):
+        raise StagingError(f"Galaxy URL fetch returned {len(outputs)} outputs for {len(urls)} URLs.")
+    hda_ids = [str(o["id"]) for o in outputs[: len(urls)]]
+    for idx, hid in enumerate(hda_ids, start=1):
+        wait_for_dataset_ok(gi, history_id, hid, label=f"ENA file {idx}/{len(hda_ids)}")
+    return hda_ids, len(hda_ids) >= 2
+
+
+def fetch_accession_via_fasterq(
+    gi: Any,
+    history_id: str,
+    accession: str,
+    fasterq_tool_id: str,
+) -> tuple[str, bool]:
+    """Fallback ingestion via fasterq_dump; unwraps list:paired into nested paired HDCA or single HDA."""
+    res = retry_galaxy_call(
+        lambda: gi.tools.run_tool(
+            history_id,
+            fasterq_tool_id,
+            {"input|input_select": "accession_number", "input|accession": accession},
+        )
+    )
+    jobs = res.get("jobs") or []
+    if not jobs:
+        raise StagingError("fasterq_dump did not create a Galaxy job.")
+    job_id = str(jobs[0]["id"])
+    # Wait for fasterq_dump job
+    from rich.console import Console
+
+    delay = 2.0
+    started = time.monotonic()
+    with Console(stderr=True).status(f"Running fasterq_dump ({job_id})...") as status:
+        while True:
+            job = retry_galaxy_call(lambda: gi.jobs.show_job(job_id))
+            st = str(job.get("state") or "queued")
+            elapsed = int(time.monotonic() - started)
+            status.update(
+                f"fasterq_dump job [cyan]{job_id}[/cyan] state: [bold]{st}[/bold] | "
+                f"{elapsed // 60:02d}:{elapsed % 60:02d} (Ctrl+C to abort)"
+            )
+            if st == "ok":
+                break
+            if st in {"error", "deleted", "failed"}:
+                detail = retry_galaxy_call(lambda: gi.jobs.show_job(job_id, full_details=True))
+                raise StagingError(f"fasterq_dump failed: {detail.get('stderr', '')[:300]}")
+            time.sleep(delay)
+            delay = min(30.0, delay * 1.5)
+
+    for col in res.get("output_collections") or []:
+        if col.get("collection_type") == "list:paired":
+            detail = retry_galaxy_call(lambda: gi.dataset_collections.show_dataset_collection(col["id"]))
+            for elem in detail.get("elements", []):
+                obj = elem.get("object") or {}
+                if obj.get("collection_type") == "paired":
+                    sub_elems = {
+                        str(se.get("element_identifier")): str((se.get("object") or {}).get("id"))
+                        for se in (obj.get("elements") or [])
+                        if (se.get("object") or {}).get("id")
+                    }
+                    if "forward" in sub_elems and "reverse" in sub_elems:
+                        from bioblend.galaxy.dataset_collections import CollectionDescription, HistoryDatasetElement
+
+                        desc = CollectionDescription(
+                            name=f"{accession}_paired",
+                            type="paired",
+                            elements=[
+                                HistoryDatasetElement(name="forward", id=sub_elems["forward"]),
+                                HistoryDatasetElement(name="reverse", id=sub_elems["reverse"]),
+                            ],
+                        )
+                        top_col = retry_galaxy_call(lambda: gi.histories.create_dataset_collection(history_id, desc))
+                        return str(top_col["id"]), True
+                    return str(obj["id"]), True
+        elif col.get("collection_type") == "list":
+            detail = retry_galaxy_call(lambda: gi.dataset_collections.show_dataset_collection(col["id"]))
+            for elem in detail.get("elements", []):
+                obj = elem.get("object") or {}
+                if obj.get("id"):
+                    return str(obj["id"]), False
+
+    raise StagingError(f"Could not unwrap fasterq_dump output collections for {accession}.")
