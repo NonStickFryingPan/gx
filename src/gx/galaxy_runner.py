@@ -313,3 +313,96 @@ def extract_bracken_output(gi: Any, *, history_id: str, job_id: str, target_path
     return out_id
 
 
+def handle_cleanup_consent(
+    gi: Any,
+    *,
+    run_id: str,
+    server_url: str,
+    history_id: str,
+    per_read_id: str | None,
+    purge_flag: bool | None,
+    no_interactive: bool = False,
+    paths: GxPaths | None = None,
+) -> str:
+    """Enforce consent-gated purge=True policy ('Yes', 'No', 'Don't ask again', 'Remind later')."""
+    if not per_read_id:
+        return "nothing_to_purge"
+
+    paths = paths or get_paths()
+    config = load_config(paths)
+    policy = str(config.get("purge_policy", "ask"))
+
+    ds = retry_galaxy_call(lambda: gi.histories.show_dataset(history_id, per_read_id))
+    if ds.get("deleted") or ds.get("purged"):
+        return "already_purged"
+    size_bytes = int(ds.get("file_size") or 0)
+    size_gb = size_bytes / (1024**3)
+    user = retry_galaxy_call(gi.users.get_current_user)
+    quota_pct = user.get("quota_percent")
+    quota_note = f" | Quota: {quota_pct}%" if quota_pct is not None else ""
+
+    from rich.console import Console
+
+    console = Console(stderr=True)
+    prompted = False
+    decision = "keep"
+    if purge_flag is True:
+        decision = "purge"
+    elif purge_flag is False:
+        decision = "keep"
+    elif policy == "always":
+        decision = "purge"
+    elif policy == "never":
+        decision = "keep"
+    elif is_interactive_tty(no_interactive=no_interactive):
+        import typer
+
+        prompted = True
+        console.print(
+            f"\n[bold]Remote Cleanup[/bold]: Per-read classification file uses [cyan]{size_gb:.2f} GB[/cyan]{quota_note}."
+        )
+        console.print("  [1] Yes, purge now (Recommended)")
+        console.print("  [2] No, keep in Galaxy history")
+        console.print("  [3] Yes, and don't ask me again (auto-purge future runs)")
+        console.print("  [4] Remind me later")
+        while True:
+            choice = typer.prompt("Select option [1-4]", default="1", err=True).strip().lower()
+            if choice in {"1", "y", "yes"}:
+                decision = "purge"
+                break
+            if choice in {"2", "n", "no"}:
+                decision = "keep"
+                break
+            if choice in {"3", "always"}:
+                decision = "purge"
+                config["purge_policy"] = "always"
+                save_config(config, paths)
+                console.print("[dim]Saved purge_policy = 'always' in config.toml.[/dim]")
+                break
+            if choice in {"4", "r", "remind"}:
+                decision = "remind"
+                state.add_reminder(
+                    paths.state_db,
+                    run_id,
+                    server_url,
+                    f"Purge {size_gb:.2f} GB remote classification output in history {history_id}",
+                    history_id=history_id,
+                )
+                break
+            console.print("[yellow]Invalid choice. Please enter 1, 2, 3, or 4.[/yellow]")
+    else:
+        console.print(
+            f"[dim]Non-interactive mode: kept {size_gb:.2f} GB remote output in history {history_id} "
+            "(pass --purge or --keep-remote to decide explicitly).[/dim]"
+        )
+
+    if decision == "purge":
+        retry_galaxy_call(lambda: gi.histories.delete_dataset(history_id, per_read_id, purge=True))
+        console.print(f"[green]Purged {size_gb:.2f} GB from Galaxy history {history_id}.[/green]")
+        return "purged"
+    if decision == "remind":
+        console.print("[yellow]Reminder saved.[/yellow] Run [bold]gx status[/bold] or [bold]gx clean[/bold] later.")
+        return "reminded"
+    if prompted:
+        console.print(f"[dim]Kept {size_gb:.2f} GB in Galaxy history {history_id}.[/dim]")
+    return "kept"
