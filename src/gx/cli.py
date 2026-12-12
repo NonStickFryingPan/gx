@@ -442,3 +442,149 @@ def cache_list(
     console.print(table)
 
 
+@app.command(rich_help_panel="System & Discovery")
+def doctor(
+    server: Optional[str] = typer.Option(None, "--server", "-s", help="Galaxy server preset or URL."),
+    offline: bool = typer.Option(False, "--offline", help="Skip live Galaxy API check."),
+) -> None:
+    """Inspect local RAM, cgroups, disk, WSL2/I/O, Galaxy auth, and cache health."""
+    from rich.console import Console
+    from rich.table import Table
+
+    from gx.auth import AuthError, get_auth_status, verify_credentials
+    from gx.cache import list_cached_databases, list_cached_tools
+    from gx.paths import get_paths
+    from gx.probe import probe_system
+
+    console = Console()
+    paths = get_paths()
+    probe = probe_system(paths=paths)
+
+    table = Table()
+    table.add_column("Check", style="bold")
+    table.add_column("Status / Value")
+
+    py_ok = sys.version_info >= (3, 11)
+    table.add_row("Python", f"{sys.version.split()[0]} ({'OK' if py_ok else 'Requires >=3.11'})")
+    cg = f" | cgroup limit: {probe.cgroup_limit_gb:.1f} GB" if probe.cgroup_limit_gb is not None else ""
+    table.add_row("Memory", f"Total {probe.total_ram_gb:.1f} GB | Avail {probe.available_ram_gb:.1f} GB | Usable {probe.usable_ram_gb:.1f} GB{cg}")
+    table.add_row("CPU / Disk", f"{probe.cpu_cores} cores | Staging free: {probe.staging_free_gb:.1f} GB | CWD free: {probe.output_free_gb:.1f} GB")
+    table.add_row("Local kraken2", probe.local_kraken2 or "Not installed")
+    if probe.is_wsl2:
+        wsl_note = "WSL2 detected" + (" [yellow]- slow /mnt/ Windows I/O path[/yellow]" if probe.slow_mnt_warning else "")
+        table.add_row("Environment", wsl_note)
+
+    try:
+        st = get_auth_status(server=server, paths=paths)
+        if not st.api_key:
+            table.add_row("Galaxy Auth", f"[yellow]Missing[/yellow] on {st.server_url} (run `gx auth login`)")
+        elif offline:
+            table.add_row("Galaxy Auth", f"Key present ({st.source}, {st.server_url}, offline)")
+        else:
+            with Console(stderr=True).status(f"Checking Galaxy credentials on {st.server_url}..."):
+                user = verify_credentials(st.server_url, st.api_key)
+            q_pct = user.get("quota_percent")
+            q_nice = user.get("nice_total_disk_usage", "?")
+            q_pct_str = f" ({q_pct}%)" if q_pct is not None else ""
+            table.add_row("Galaxy Auth", f"[green]OK[/green] {user.get('email') or user.get('username')} ({st.source}) | Quota: {q_nice}{q_pct_str}")
+    except AuthError as exc:
+        table.add_row("Galaxy Auth", f"[red]Error:[/red] {exc}")
+
+    tools_n = len(list_cached_tools(server=server, paths=paths))
+    dbs_n = len(list_cached_databases("kraken2", server=server, paths=paths))
+    table.add_row("Metadata Cache", f"{tools_n} tools | {dbs_n} Kraken2 DBs" + (" (run `gx cache sync`)" if dbs_n == 0 else ""))
+    console.print(table)
+
+
+@app.command(rich_help_panel="System & Discovery")
+def pick(
+    target: str = typer.Argument("db", help="What to pick: db, fastq, or tool."),
+    tool: str = typer.Option("kraken2", "--tool", "-t", help="Tool for DB picking."),
+) -> None:
+    """Open the interactive fuzzy picker for CVMFS DBs, local FASTQs, or tools."""
+    from rich.console import Console
+
+    from gx.cache import list_cached_databases, list_cached_tools
+    from gx.dispatch import estimate_kraken2_ram_gb
+    from gx.picker import PickItem, discover_fastq_pairs, is_interactive_tty, peek_fastq_preview, pick_item
+    from gx.probe import probe_system
+
+    console = Console()
+    if not is_interactive_tty():
+        console.print("[red]Error:[/red] `gx pick` requires an interactive terminal (TTY).")
+        raise typer.Exit(code=2)
+
+    items: list[PickItem] = []
+    if target == "db":
+        from gx.cache import ensure_cache_fresh
+
+        ensure_cache_fresh()
+        probe = probe_system()
+        rows = list_cached_databases(tool_name=tool)
+        if not rows:
+            console.print("[yellow]Cache empty.[/yellow] Run: gx cache sync")
+            raise typer.Exit(code=1)
+        for r in rows:
+            req = estimate_kraken2_ram_gb(r["est_disk_gb"], r["est_ram_gb"])
+            safe = round(req * 1.5, 1)
+            verdict = "LOCAL POSSIBLE (if binary+DB)" if probe.usable_ram_gb >= safe else "CLOUD (usegalaxy.eu)"
+            alias = r["alias"] or r["db_id"][:24]
+            bracken_s = f"{len(r['bracken_matches'])} match(es)" if r["bracken_matches"] else "None"
+            preview = (
+                f"Alias: {alias}\n"
+                f"CVMFS Key: {r['db_id']}\n"
+                f"Est. Disk: {r['est_disk_gb'] or '?'} GB | Safe RAM: {safe} GB\n"
+                f"Your Usable RAM: {probe.usable_ram_gb:.1f} GB -> {verdict}\n"
+                f"Bracken Matches: {bracken_s}\n\n{r['label']}"
+            )
+            items.append(PickItem(value=alias, label=f"{alias:<20} | SafeRAM ~{safe:>5.1f}GB | {verdict}", preview=preview, search_text=r["label"]))
+    elif target == "fastq":
+        for cand in discover_fastq_pairs():
+            prev_r1 = peek_fastq_preview(cand.r1)
+            prev_r2 = f"\nR2: {cand.r2.name}\n{peek_fastq_preview(cand.r2)}" if cand.r2 else ""
+            preview = f"Sample: {cand.sample}\nR1: {cand.r1.name}\n{prev_r1}{prev_r2}"
+            items.append(PickItem(value=cand.sample, label=cand.label, preview=preview))
+    elif target == "tool":
+        for t in list_cached_tools():
+            items.append(PickItem(value=t["name"], label=f"{t['name']:<15} | {t['version']}", preview=f"Tool: {t['name']}\nID: {t['tool_id']}"))
+    else:
+        console.print(f"[red]Unknown target:[/red] {target}. Choose db, fastq, or tool.")
+        raise typer.Exit(code=2)
+
+    if not items:
+        console.print(f"[yellow]No {target} items found.[/yellow]")
+        raise typer.Exit(code=1)
+
+    chosen = pick_item(items, title=f"gx pick {target}")
+    if not chosen:
+        raise typer.Exit(code=130)
+    typer.echo(chosen.value)
+
+
+def _pick_db_interactively(usable_ram_gb: float, *, server: str | None = None) -> dict:
+    from gx.cache import ensure_cache_fresh, list_cached_databases
+    from gx.dispatch import estimate_kraken2_ram_gb
+    from gx.picker import PickItem, pick_item
+
+    ensure_cache_fresh(server=server)
+    rows = list_cached_databases("kraken2", server=server)
+    items: list[PickItem] = []
+    by_key: dict[str, dict] = {}
+    for r in rows:
+        req = estimate_kraken2_ram_gb(r["est_disk_gb"], r["est_ram_gb"])
+        safe = round(req * 1.5, 1)
+        verdict = "CLOUD" if usable_ram_gb < safe else "LOCAL/CLOUD"
+        alias = r["alias"] or r["db_id"]
+        by_key[alias] = r
+        preview = (
+            f"Alias: {alias}\nCVMFS Key: {r['db_id']}\n"
+            f"Safe RAM: {safe} GB (Laptop usable: {usable_ram_gb:.1f} GB -> {verdict})\n"
+            f"Bracken matches: {len(r['bracken_matches'])}\n\n{r['label']}"
+        )
+        items.append(PickItem(value=alias, label=f"{alias:<20} | ~{safe:>5.1f}GB RAM | {verdict}", preview=preview, search_text=r["label"]))
+    chosen = pick_item(items, title="Select Kraken2 Database")
+    if not chosen:
+        raise typer.Exit(code=130)
+    return by_key[chosen.value]
+
+
