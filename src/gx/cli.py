@@ -1209,3 +1209,409 @@ def kraken2(
             raise typer.Exit(code=1)
 
 
+def _format_age(created_at: int | float | str | None) -> str:
+    if created_at is None:
+        return "-"
+    import time
+
+    try:
+        secs = max(0, int(time.time() - float(created_at)))
+    except (TypeError, ValueError):
+        return "-"
+    if secs < 60:
+        return f"{secs}s ago"
+    if secs < 3600:
+        return f"{secs // 60}m ago"
+    if secs < 86400:
+        return f"{secs // 3600}h ago"
+    return f"{secs // 86400}d ago"
+
+
+@app.command(rich_help_panel="Cloud Lifecycle & Auth")
+def status(
+    limit: int = typer.Option(15, "--limit", "-n", help="Max recent runs to display."),
+    server: Optional[str] = typer.Option(None, "--server", "-s", help="Filter runs by Galaxy server preset or URL."),
+    live: bool = typer.Option(False, "--live", "-l", help="Query Galaxy API for current state of active runs."),
+    as_json: bool = typer.Option(False, "--json", help="Print JSON output for scripts."),
+) -> None:
+    """List recent runs, detachable jobs, live remote states, and pending cleanup reminders."""
+    from rich.console import Console
+    from rich.table import Table
+
+    from gx import state
+    from gx.auth import AuthError, get_auth_status, make_client, normalize_server_url, retry_galaxy_call
+    from gx.paths import get_paths
+
+    console = Console()
+    paths = get_paths()
+    runs = state.list_runs(paths.state_db, limit=limit)
+    if server:
+        try:
+            srv_norm = normalize_server_url(server)
+        except AuthError as exc:
+            Console(stderr=True).print(f"[red]Error:[/red] {exc}")
+            raise typer.Exit(code=2)
+        runs = [r for r in runs if r.get("server_url") == srv_norm]
+
+    live_urls: dict[str, str] = {}
+    if live and runs:
+        active_states = {"submitted", "running", "queued", "new", "detached"}
+        by_server: dict[str, list[dict[str, object]]] = {}
+        for r in runs:
+            if str(r.get("status")) in active_states and r.get("job_id") and str(r.get("server_url", "")).startswith("http"):
+                by_server.setdefault(str(r["server_url"]), []).append(r)
+        for srv_url, srv_runs in by_server.items():
+            try:
+                st_auth = get_auth_status(server=srv_url, paths=paths)
+                if not st_auth.api_key:
+                    continue
+                with Console(stderr=True).status(f"Checking live Galaxy job status on {srv_url}..."):
+                    with make_client(srv_url, st_auth.api_key) as gi:
+                        for r in srv_runs:
+                            try:
+                                job = retry_galaxy_call(lambda _jid=str(r["job_id"]): gi.jobs.show_job(_jid))
+                                new_st = str(job.get("state") or r["status"])
+                                r["status"] = new_st
+                                live_urls[str(r["run_id"])] = f"{srv_url}/histories/view?id={r['history_id']}"
+                                state.record_run(
+                                    paths.state_db,
+                                    str(r["run_id"]),
+                                    str(r["command"]),
+                                    srv_url,
+                                    status=new_st,
+                                    history_id=str(r["history_id"]) if r.get("history_id") else None,
+                                    job_id=str(r["job_id"]),
+                                )
+                            except Exception:
+                                pass
+            except AuthError:
+                pass
+
+    reminders = state.list_reminders(paths.state_db)
+    if as_json:
+        typer.echo(json.dumps({"runs": runs, "reminders": reminders, "live_urls": live_urls}, indent=2))
+        return
+
+    if not runs:
+        console.print("No recorded runs yet.")
+    else:
+        table = Table()
+        table.add_column("Run ID", style="cyan", no_wrap=True)
+        table.add_column("Sample")
+        table.add_column("DB", no_wrap=True)
+        table.add_column("Mode", justify="center", no_wrap=True)
+        table.add_column("Status", no_wrap=True)
+        table.add_column("Age", justify="right", no_wrap=True)
+        table.add_column("History")
+        table.add_column("Job")
+        detachable: list[str] = []
+        for r in runs:
+            meta = json.loads(r.get("dispatch_json") or "{}")
+            sample = str(meta.get("sample_label") or r["command"])
+            target_db = str(meta.get("target_db") or "-")
+            mode = "-"
+            for st_item in meta.get("steps") or []:
+                if st_item.get("step") == "kraken2":
+                    mode = str(st_item.get("location") or "-")
+                    break
+            st_val = str(r["status"])
+            if st_val in {"submitted", "running", "queued", "new", "detached"} and r.get("job_id"):
+                detachable.append(r["run_id"])
+            table.add_row(
+                r["run_id"],
+                sample[:28],
+                target_db[:18],
+                mode,
+                st_val,
+                _format_age(r.get("created_at")),
+                r["history_id"] or "-",
+                r["job_id"] or "-",
+            )
+        console.print(table)
+        if detachable:
+            tip = f"gx attach {detachable[0]}"
+            url_note = f" | {live_urls[detachable[0]]}" if detachable[0] in live_urls else ""
+            console.print(f"[dim]Reconnect: {tip}{url_note}[/dim]")
+
+    if reminders:
+        console.print("\n[bold yellow]Pending Cleanup Reminders:[/bold yellow]")
+        for rem in reminders:
+            console.print(f"  - [{rem['run_id']}] {rem['message']}")
+        console.print("[dim]Run `gx clean --reminded` to purge finished remote histories.[/dim]")
+
+
+@app.command(rich_help_panel="Cloud Lifecycle & Auth")
+def attach(
+    run_id: str = typer.Argument(..., help="Run ID to reconnect to (from `gx status`)."),
+    output: Optional[Path] = typer.Option(None, "--output", "-o", help="Override output report path."),
+    force_overwrite: bool = typer.Option(False, "--force", help="Overwrite existing local output files."),
+    save_classifications: bool = typer.Option(False, "--save-read-classifications", help="Also download multi-GB per-read classifications."),
+    no_interactive: bool = typer.Option(False, "--no-interactive", help="Disable prompts."),
+    purge: Optional[bool] = typer.Option(None, "--purge/--keep-remote", help="Control remote cleanup."),
+) -> None:
+    """Reconnect to a detached Galaxy run, download report, and summarize locally."""
+    import requests
+    from bioblend import ConnectionError as BioBlendConnectionError
+    from rich.console import Console
+
+    from gx import state
+    from gx.auth import AuthError, get_auth_status, make_client
+    from gx.cache import get_tool_id
+    from gx.galaxy_runner import (
+        GalaxyRunError,
+        extract_and_download_report,
+        extract_bracken_output,
+        handle_cleanup_consent,
+        poll_job_until_done,
+        submit_bracken_job,
+    )
+    from gx.local_runner import parse_kraken2_report, render_kraken2_summary, write_summary_tsv
+    from gx.paths import get_paths
+    from gx.picker import is_interactive_tty
+
+    console = Console()
+    err_console = Console(stderr=True)
+    paths = get_paths()
+    run = state.get_run(paths.state_db, run_id)
+    if not run or not run.get("job_id") or not run.get("history_id"):
+        err_console.print(f"[red]Error:[/red] Run {run_id!r} not found or has no active Galaxy job.")
+        raise typer.Exit(code=1)
+
+    dispatch_meta = json.loads(run["dispatch_json"] or "{}")
+    target_path = output or Path(dispatch_meta.get("output_path") or f"{run_id}.kraken2.report")
+    is_rep_suffix = target_path.suffix.lower() in {".report", ".tsv", ".txt"}
+    summary_path = target_path.with_suffix(".summary.tsv") if is_rep_suffix else Path(f"{target_path}.summary.tsv")
+    bracken_path = target_path.with_suffix(".bracken.tsv") if is_rep_suffix else Path(f"{target_path}.bracken.tsv")
+    bracken_uuid = dispatch_meta.get("bracken_uuid")
+    sample_label = str(dispatch_meta.get("sample_label") or run_id)
+    is_tty = is_interactive_tty(no_interactive=no_interactive)
+
+    class_path = (
+        (target_path.with_suffix(".classifications.tsv") if is_rep_suffix else Path(f"{target_path}.classifications.tsv"))
+        if save_classifications
+        else None
+    )
+    check_targets = [target_path, summary_path] + ([bracken_path] if bracken_uuid else []) + ([class_path] if class_path else [])
+    existing = [p for p in check_targets if p.exists()]
+    if existing and not force_overwrite:
+        if is_tty and typer.confirm(f"Output file(s) already exist ({', '.join(p.name for p in existing)}). Overwrite?", default=False):
+            pass
+        elif not is_tty:
+            err_console.print(f"[red]Error:[/red] Output exists ({existing[0]}). Pass --force to overwrite.")
+            raise typer.Exit(code=2)
+        else:
+            raise typer.Exit(code=130)
+
+    try:
+        auth_st = get_auth_status(server=run["server_url"], paths=paths)
+        if not auth_st.api_key:
+            raise AuthError("Missing API key. Run: gx auth login")
+    except AuthError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1)
+
+    with make_client(auth_st.server_url, auth_st.api_key) as gi:
+        try:
+            poll_job_until_done(
+                gi,
+                run_id=run_id,
+                job_id=str(run["job_id"]),
+                history_id=str(run["history_id"]),
+                server_url=auth_st.server_url,
+                paths=paths,
+            )
+            report_hda_id, per_read_id = extract_and_download_report(
+                gi,
+                history_id=str(run["history_id"]),
+                job_id=str(run["job_id"]),
+                target_path=target_path,
+                save_classifications_path=class_path,
+            )
+
+            if bracken_uuid:
+                bracken_tid = get_tool_id("bracken", server=auth_st.server_url, paths=paths)
+                if bracken_tid:
+                    b_job = dispatch_meta.get("bracken_job_id")
+                    if not b_job:
+                        b_job = submit_bracken_job(
+                            gi,
+                            history_id=str(run["history_id"]),
+                            bracken_tool_id=bracken_tid,
+                            report_hda_id=report_hda_id,
+                            kmer_distr_id=str(bracken_uuid),
+                        )
+                        dispatch_meta["bracken_job_id"] = b_job
+                        state.record_run(
+                            paths.state_db,
+                            run_id,
+                            run["command"],
+                            auth_st.server_url,
+                            status="running",
+                            history_id=str(run["history_id"]),
+                            job_id=str(run["job_id"]),
+                            dispatch=dispatch_meta,
+                        )
+                    err_console.print(f"Chained Bracken job [cyan]{b_job}[/cyan] in same Galaxy history...")
+                    poll_job_until_done(
+                        gi,
+                        run_id=run_id,
+                        job_id=str(b_job),
+                        history_id=str(run["history_id"]),
+                        server_url=auth_st.server_url,
+                        paths=paths,
+                        update_run_record=False,
+                    )
+                    extract_bracken_output(gi, history_id=str(run["history_id"]), job_id=str(b_job), target_path=bracken_path)
+                    console.print(f"[green]Bracken saved:[/green] {bracken_path}")
+
+            summary = parse_kraken2_report(target_path)
+            write_summary_tsv(summary, summary_path)
+            render_kraken2_summary(summary, sample_label=sample_label)
+            saved_parts = [str(target_path), str(summary_path)] + ([str(class_path)] if class_path else [])
+            console.print(f"[green]Saved:[/green] {', '.join(saved_parts)}")
+
+            cleanup_status = handle_cleanup_consent(
+                gi,
+                run_id=run_id,
+                server_url=auth_st.server_url,
+                history_id=str(run["history_id"]),
+                per_read_id=per_read_id,
+                purge_flag=purge,
+                no_interactive=no_interactive,
+                paths=paths,
+            )
+            state.record_run(paths.state_db, run_id, run["command"], auth_st.server_url, status=f"ok ({cleanup_status})")
+        except (GalaxyRunError, BioBlendConnectionError, requests.RequestException) as exc:
+            state.record_run(paths.state_db, run_id, run["command"], auth_st.server_url, status="error")
+            err_console.print(f"[red]Attach failed:[/red] {exc}")
+            raise typer.Exit(code=1)
+
+
+@app.command(rich_help_panel="Cloud Lifecycle & Auth")
+def clean(
+    run_id: Optional[str] = typer.Argument(None, help="Optional specific Run ID to purge."),
+    failed: bool = typer.Option(False, "--failed", help="Target failed gx-run-* histories."),
+    reminded: bool = typer.Option(False, "--reminded", help="Target histories with pending cleanup reminders."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Confirm remote purge non-interactively."),
+    no_interactive: bool = typer.Option(False, "--no-interactive", help="Disable interactive prompts."),
+    server: Optional[str] = typer.Option(None, "--server", "-s", help="Galaxy server preset or URL."),
+) -> None:
+    """List and purge remote gx-run-* histories on Galaxy with explicit consent."""
+    import requests
+    from bioblend import ConnectionError as BioBlendConnectionError
+    from rich.console import Console
+
+    from gx import state
+    from gx.auth import AuthError, get_auth_status, make_client, retry_galaxy_call
+    from gx.paths import get_paths
+    from gx.picker import is_interactive_tty
+
+    console = Console()
+    err_console = Console(stderr=True)
+    paths = get_paths()
+    try:
+        auth_st = get_auth_status(server=server, paths=paths)
+    except AuthError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=2)
+    if not auth_st.api_key:
+        err_console.print("[red]Not authenticated.[/red] Run: gx auth login")
+        raise typer.Exit(code=1)
+
+    runs = state.list_runs(paths.state_db, limit=1000)
+    failed_hids = {r["history_id"] for r in runs if r["status"] in {"error", "aborted", "staging"} and r["history_id"]}
+    reminded_hids = {rem["history_id"] for rem in state.list_reminders(paths.state_db) if rem.get("history_id")}
+    target_run_hid: str | None = None
+    if run_id:
+        run = state.get_run(paths.state_db, run_id)
+        if not run or not run.get("history_id"):
+            err_console.print(f"[red]Error:[/red] Run {run_id!r} not found or has no Galaxy history.")
+            raise typer.Exit(code=1)
+        target_run_hid = str(run["history_id"])
+
+    try:
+        with make_client(auth_st.server_url, auth_st.api_key) as gi:
+            with err_console.status(f"Listing remote gx-run-* histories on {auth_st.server_url}..."):
+                histories = retry_galaxy_call(lambda: gi.histories.get_histories(deleted=False))
+            targets = [
+                h for h in histories
+                if str(h.get("name", "")).startswith("gx-run-")
+                and (not failed or str(h["id"]) in failed_hids)
+                and (not reminded or str(h["id"]) in reminded_hids)
+                and (not target_run_hid or str(h["id"]) == target_run_hid)
+            ]
+            if not targets:
+                console.print("No matching remote gx-run-* histories found.")
+                return
+
+            console.print(f"Found {len(targets)} remote history/histories to purge:")
+            for h in targets:
+                updated = str(h.get("update_time") or "")[:10]
+                age_note = f" | updated {updated}" if updated else ""
+                console.print(f"  - {h['name']} ({h['id']}{age_note})")
+
+            if not yes:
+                if not is_interactive_tty(no_interactive=no_interactive):
+                    err_console.print("[red]Error:[/red] Pass --yes in non-interactive mode to purge remote histories.")
+                    raise typer.Exit(code=2)
+                if not typer.confirm("Permanently purge these remote histories (`purge=True`)?", default=False):
+                    raise typer.Exit(code=130)
+
+            purged_hids: list[str] = []
+            with err_console.status(f"Purging {len(targets)} remote history/histories..."):
+                for h in targets:
+                    hid = str(h["id"])
+                    retry_galaxy_call(lambda _hid=hid: gi.histories.delete_history(_hid, purge=True))
+                    purged_hids.append(hid)
+            with state.connect_state(paths.state_db) as conn:
+                for hid in purged_hids:
+                    conn.execute("DELETE FROM reminders WHERE server_url = ? AND history_id = ?", (auth_st.server_url, hid))
+            console.print(f"[green]Purged {len(purged_hids)} remote history/histories.[/green]")
+    except (BioBlendConnectionError, requests.RequestException) as exc:
+        err_console.print(f"[red]Clean failed:[/red] {exc}")
+        raise typer.Exit(code=1)
+
+
+@app.command(rich_help_panel="Metagenomics Analysis")
+def viz(
+    report: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True, help="Path to Kraken2 .report file."),
+    bracken: Optional[Path] = typer.Option(None, "--bracken", "-b", help="Optional Bracken .tsv file for side-by-side comparison."),
+    output: Optional[Path] = typer.Option(None, "--output", "-o", help="Output HTML file path."),
+    title: Optional[str] = typer.Option(None, "--title", help="Custom report heading."),
+) -> None:
+    """Generate a self-contained interactive HTML taxonomy dashboard offline (<100 ms)."""
+    from rich.console import Console
+
+    from gx.viz import generate_kraken2_html
+
+    out_html = generate_kraken2_html(report, output_html=output, bracken_path=bracken, title=title)
+    Console().print(f"[green]Visualization saved:[/green] {out_html}")
+
+
+def main() -> None:
+    """Console script entry point with multicall `gx-<tool>` argv[0] dispatch."""
+    invoked = Path(sys.argv[0]).stem
+    if invoked.startswith("gx-") and len(invoked) > 3:
+        tool_sub = invoked[3:]
+        if len(sys.argv) > 1 and sys.argv[1] in {"--version", "-V", "-v"}:
+            from gx import __version__
+
+            typer.echo(f"gx {__version__}")
+            return
+        if tool_sub == "kraken2" and isinstance(app, typer.Typer):
+            args = list(sys.argv[1:])
+            if args and args[0] == "kraken2":
+                args = args[1:]
+            sys.argv = [sys.argv[0], *args]
+            single = typer.Typer(
+                add_completion=True,
+                context_settings=_HELP_CONTEXT,
+                no_args_is_help=False,
+                rich_markup_mode="rich",
+            )
+            single.command(cls=_SmartKraken2Command, epilog=_KRAKEN2_EPILOG)(kraken2)
+            single(prog_name=invoked)
+            return
+        if not (len(sys.argv) > 1 and sys.argv[1] == tool_sub):
+            sys.argv = [sys.argv[0], tool_sub, *sys.argv[1:]]
+    app()
