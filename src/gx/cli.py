@@ -588,3 +588,624 @@ def _pick_db_interactively(usable_ram_gb: float, *, server: str | None = None) -
     return by_key[chosen.value]
 
 
+@app.command(cls=_SmartKraken2Command, rich_help_panel="Metagenomics Analysis", epilog=_KRAKEN2_EPILOG)
+def kraken2(
+    ctx: typer.Context,
+    input_files: Optional[list[Path]] = typer.Argument(None, help="Native positional FASTQ files (1 single-end, 2 paired)."),
+    r1: Optional[Path] = typer.Option(None, "--r1", "-1", rich_help_panel="Input Sources", help="Forward FASTQ(.gz) reads."),
+    r2: Optional[Path] = typer.Option(None, "--r2", "-2", rich_help_panel="Input Sources", help="Reverse FASTQ(.gz) reads."),
+    reads: Optional[Path] = typer.Option(None, "--reads", "-r", rich_help_panel="Input Sources", help="Single-end FASTQ(.gz) reads."),
+    paired: bool = typer.Option(False, "--paired", rich_help_panel="Input Sources", help="Native Kraken2 paired flag (with 2 positional FASTQ files)."),
+    sra: Optional[str] = typer.Option(None, "--sra", "--ena", rich_help_panel="Input Sources", help="Cloud-resident ENA/SRA accession (e.g. ERR2984773)."),
+    gx_id: Optional[str] = typer.Option(None, "--gx-id", rich_help_panel="Input Sources", help="Existing Galaxy dataset (HDA) or paired collection ID."),
+    db: Optional[str] = typer.Option(None, "--db", autocompletion=_complete_cached_dbs, rich_help_panel="Database & Outputs", help="Kraken2 DB alias (e.g. pluspf), CVMFS ID, or local DB dir."),
+    report: Optional[Path] = typer.Option(None, "--report", rich_help_panel="Database & Outputs", help="Native Kraken2 report output path."),
+    output: Optional[str] = typer.Option(None, "--output", "-o", rich_help_panel="Database & Outputs", help="Report path (or per-read classifications / '-' when --report is passed)."),
+    bracken: bool = typer.Option(False, "--bracken", rich_help_panel="Database & Outputs", help="Chain Bracken species abundance in the cloud when DB matches."),
+    allow_skip_bracken: bool = typer.Option(False, "--allow-skip-bracken", rich_help_panel="Database & Outputs", help="Run Kraken2-only if no compatible Bracken DB matches."),
+    save_classifications: bool = typer.Option(False, "--save-read-classifications", rich_help_panel="Database & Outputs", help="Also download multi-GB per-read classifications."),
+    force_overwrite: bool = typer.Option(False, "--force", rich_help_panel="Database & Outputs", help="Overwrite existing local output files."),
+    threads: int = typer.Option(4, "--threads", "-t", rich_help_panel="Kraken2 Parameters", help="Threads (local runs only; auto-managed on Galaxy)."),
+    use_names: bool = typer.Option(True, "--use-names/--no-use-names", rich_help_panel="Kraken2 Parameters", help="Print scientific names instead of just taxids."),
+    gzip_compressed: bool = typer.Option(False, "--gzip-compressed", hidden=True, help="Input reads are gzip-compressed (auto-detected)."),
+    memory_mapping: bool = typer.Option(False, "--memory-mapping", hidden=True, help="Avoid loading database into RAM locally (ignored on Galaxy)."),
+    ram: Optional[str] = typer.Option(None, "--ram", "--memory", hidden=True, help="Client RAM hint (ignored on Galaxy)."),
+    confidence: float = typer.Option(0.0, "--confidence", rich_help_panel="Kraken2 Parameters", help="Kraken2 confidence score threshold (0.0-1.0)."),
+    min_base_quality: int = typer.Option(0, "--minimum-base-quality", rich_help_panel="Kraken2 Parameters", help="Minimum base quality score."),
+    legacy_min_bq: Optional[int] = typer.Option(None, "--min-base-quality", hidden=True, help="Alias for --minimum-base-quality."),
+    minimum_hit_groups: int = typer.Option(2, "--minimum-hit-groups", rich_help_panel="Kraken2 Parameters", help="Minimum hit groups."),
+    quick: bool = typer.Option(False, "--quick", rich_help_panel="Kraken2 Parameters", help="Enable Kraken2 quick mode."),
+    use_mpa_style: bool = typer.Option(False, "--use-mpa-style", rich_help_panel="Kraken2 Parameters", help="Format report using MetaPhlAn (MPA) style."),
+    report_zero_counts: bool = typer.Option(False, "--report-zero-counts", rich_help_panel="Kraken2 Parameters", help="Include taxa with 0 assigned reads in report."),
+    report_minimizer_data: bool = typer.Option(False, "--report-minimizer-data", rich_help_panel="Kraken2 Parameters", help="Include minimizer and distinct minimizer columns in report."),
+    dry_run: bool = typer.Option(False, "--dry-run", rich_help_panel="Dispatch & Cloud Control", help="Show local resource probe & dispatch decision without executing."),
+    force_cloud: bool = typer.Option(False, "--force-cloud", rich_help_panel="Dispatch & Cloud Control", help="Force execution on Galaxy Europe."),
+    force_local: bool = typer.Option(False, "--force-local", rich_help_panel="Dispatch & Cloud Control", help="Force local execution (requires local kraken2 + --local-db)."),
+    local_db: Optional[Path] = typer.Option(None, "--local-db", rich_help_panel="Dispatch & Cloud Control", help="Local Kraken2 DB directory for --force-local / local execution."),
+    server: Optional[str] = typer.Option(None, "--server", "-s", rich_help_panel="Dispatch & Cloud Control", help="Galaxy server preset or URL."),
+    purge: Optional[bool] = typer.Option(None, "--purge/--keep-remote", rich_help_panel="Dispatch & Cloud Control", help="Control remote scratch cleanup without prompting."),
+    ignore_quota_warn: bool = typer.Option(False, "--ignore-quota-warn", rich_help_panel="Dispatch & Cloud Control", help="Bypass 95% Galaxy quota guard."),
+    pick_flag: bool = typer.Option(False, "--pick", "-p", rich_help_panel="Interaction & Prompts", help="Open fuzzy picker for missing inputs/DB."),
+    no_interactive: bool = typer.Option(False, "--no-interactive", rich_help_panel="Interaction & Prompts", help="Disable all prompts and fuzzy pickers."),
+) -> None:
+    """Run resource-aware metagenomic classification with Kraken2 (drop-in for `kraken2` / `gx-kraken2`)."""
+    import requests
+    from bioblend import ConnectionError as BioBlendConnectionError
+    from rich.console import Console
+
+    from gx import state
+    from gx.auth import AuthError, get_auth_status, make_client, retry_galaxy_call
+    from gx.cache import ensure_cache_fresh, get_tool_id, resolve_db_identifier, sync_cache
+    from gx.dispatch import plan_kraken2_dispatch, render_dispatch_plan
+    from gx.galaxy_runner import (
+        GalaxyRunError,
+        build_paired_collection,
+        check_quota_before_run,
+        create_run_history,
+        extract_and_download_report,
+        extract_bracken_output,
+        get_or_create_inputs_history,
+        handle_cleanup_consent,
+        poll_job_until_done,
+        submit_bracken_job,
+        submit_kraken2_job,
+    )
+    from gx.local_runner import parse_kraken2_report, render_kraken2_summary, run_local_kraken2, write_summary_tsv
+    from gx.paths import get_paths
+    from gx.picker import PickItem, discover_fastq_pairs, is_interactive_tty, peek_fastq_preview, pick_item
+    from gx.probe import probe_system
+    from gx.staging import (
+        StagingError,
+        ensure_gzip_staged,
+        fetch_accession_via_fasterq,
+        fetch_ena_urls_to_galaxy,
+        resolve_ena_fastq_urls,
+        upload_local_fastq_with_dedup,
+        validate_paired_fastqs,
+    )
+
+    console = Console()
+    paths = get_paths()
+    paths.ensure_dirs()
+    is_tty = is_interactive_tty(no_interactive=no_interactive)
+
+    sra = sra.strip() if sra else None
+    gx_id = gx_id.strip() if gx_id else None
+    pos_files = list(input_files or [])
+    if legacy_min_bq is not None:
+        min_base_quality = legacy_min_bq
+
+    dropped_cloud_flags: list[str] = []
+    if getattr(ctx.get_parameter_source("threads"), "name", None) == "COMMANDLINE":
+        dropped_cloud_flags.append(f"--threads {threads}")
+    if memory_mapping:
+        dropped_cloud_flags.append("--memory-mapping")
+    if ram:
+        dropped_cloud_flags.append(f"--ram {ram}")
+
+    if not (0.0 <= confidence <= 1.0):
+        console.print("[red]Error:[/red] --confidence must be between 0.0 and 1.0.")
+        raise typer.Exit(code=2)
+    if min_base_quality < 0 or minimum_hit_groups < 1 or threads < 1:
+        console.print("[red]Error:[/red] --threads (>=1), --min-base-quality (>=0), and --minimum-hit-groups (>=1) must be valid positive bounds.")
+        raise typer.Exit(code=2)
+
+    # Reject ambiguous or non-TTY interactive requests cleanly
+    if pick_flag and not is_tty:
+        console.print("[red]Error:[/red] --pick requires an interactive terminal (TTY).")
+        raise typer.Exit(code=2)
+
+    if pos_files:
+        if r1 or r2 or reads or sra or gx_id:
+            console.print("[red]Error:[/red] Do not mix positional read files with --r1/--r2, --reads, --sra, or --gx-id.")
+            raise typer.Exit(code=2)
+        if paired:
+            if len(pos_files) != 2:
+                console.print("[red]Error:[/red] --paired requires exactly 2 positional FASTQ files.")
+                raise typer.Exit(code=2)
+            r1, r2 = pos_files[0], pos_files[1]
+        elif len(pos_files) == 2:
+            r1, r2 = pos_files[0], pos_files[1]
+        elif len(pos_files) == 1:
+            reads = pos_files[0]
+        else:
+            console.print("[red]Error:[/red] Pass 1 file (single-end) or 2 files (paired-end).")
+            raise typer.Exit(code=2)
+    elif paired:
+        console.print("[red]Error:[/red] --paired requires 2 positional FASTQ files (or use --r1/--r2).")
+        raise typer.Exit(code=2)
+
+    input_groups = sum([bool(r1 or r2), bool(reads), bool(sra), bool(gx_id)])
+    if (r2 and not r1) or input_groups > 1:
+        console.print("[red]Error:[/red] Pass exactly one input mode: --r1/--r2, --reads, --sra/--ena, or --gx-id.")
+        raise typer.Exit(code=2)
+
+    has_input = input_groups == 1
+    if not has_input:
+        if not is_tty:
+            console.print("[red]Error:[/red] Missing input. Pass --r1/--r2, --reads, positional files, --sra, or --gx-id.")
+            raise typer.Exit(code=2)
+        cands = discover_fastq_pairs()
+        if not cands:
+            console.print("[red]Error:[/red] No FASTQ files found in current directory. Pass --sra or --r1/--r2.")
+            raise typer.Exit(code=2)
+        pick_items = [
+            PickItem(
+                value=c.sample,
+                label=c.label,
+                preview=f"R1: {c.r1.name}\n{peek_fastq_preview(c.r1)}" + (f"\nR2: {c.r2.name}" if c.r2 else ""),
+            )
+            for c in cands
+        ]
+        chosen_fq = pick_item(pick_items, title="Select Local FASTQ Sample")
+        if not chosen_fq:
+            raise typer.Exit(code=130)
+        cand = next(c for c in cands if c.sample == chosen_fq.value)
+        if cand.r2:
+            r1, r2 = cand.r1, cand.r2
+        else:
+            reads = cand.r1
+
+    input_mode = "local" if (r1 or reads) else ("ena_sra" if sra else "galaxy_id")
+    local_files = [p for p in (r1, r2, reads) if p is not None]
+    out_dir_hint = report.parent if report else (Path(output).parent if output and output not in {"-", "/dev/null"} else Path.cwd())
+    probe = probe_system(output_dir=out_dir_hint, input_paths=local_files or None, paths=paths)
+
+    if probe.slow_mnt_warning:
+        console.print("[yellow]WSL2 Notice:[/yellow] Input sits on /mnt/ Windows drive; copy to Linux /home/ for faster compression/hashing.")
+
+    # Auto-detect local DB directory if user passed a filesystem path (or KRAKEN2_DEFAULT_DB)
+    db = db or os.getenv("KRAKEN2_DEFAULT_DB")
+    if db and local_db is None and Path(db).is_dir():
+        local_db = Path(db)
+
+    is_custom_local_db = False
+    # Auto-refresh stale/empty metadata cache transparently (no manual `gx cache sync` required)
+    if db is None:
+        if force_local and local_db:
+            is_custom_local_db = True
+            db_entry = {"db_id": local_db.name, "alias": local_db.name, "est_disk_gb": None, "est_ram_gb": None, "bracken_matches": []}
+        elif not is_tty:
+            console.print("[red]Error:[/red] Missing --db (or KRAKEN2_DEFAULT_DB). Pass e.g. `--db standard-8`.")
+            raise typer.Exit(code=2)
+        else:
+            try:
+                db_entry = _pick_db_interactively(probe.usable_ram_gb, server=server)
+            except (AuthError, requests.RequestException, OSError) as exc:
+                console.print(f"[red]Error:[/red] Auto-syncing Galaxy catalog failed ({exc}).")
+                raise typer.Exit(code=1)
+    else:
+        try:
+            with console.status("Refreshing local tool & DB catalog..."):
+                ensure_cache_fresh(server=server, paths=paths)
+        except (AuthError, requests.RequestException, OSError):
+            pass  # Fall back to cached catalog if offline
+        db_entry = resolve_db_identifier(db, "kraken2", server=server, paths=paths)
+        if db_entry is None and local_db and local_db.is_dir():
+            is_custom_local_db = True
+            local_bytes = sum(p.stat().st_size for p in local_db.rglob("*") if p.is_file())
+            disk_gb = round(local_bytes / (1024**3), 4)
+            db_entry = {
+                "db_id": local_db.name,
+                "alias": local_db.name,
+                "est_disk_gb": disk_gb,
+                "est_ram_gb": None,
+                "bracken_matches": [],
+            }
+        elif db_entry is None:
+            try:
+                with console.status("Syncing Galaxy tool & CVMFS DB catalog..."):
+                    sync_cache(server=server, with_histories=False, paths=paths)
+                db_entry = resolve_db_identifier(db, "kraken2", server=server, paths=paths)
+            except (AuthError, requests.RequestException, OSError) as exc:
+                console.print(f"[red]Error:[/red] Database {db!r} not in cache and Galaxy sync failed ({exc}).")
+                raise typer.Exit(code=1)
+        if db_entry is None:
+            console.print(f"[red]Error:[/red] Unknown Kraken2 database {db!r}. Run `gx cache list`.")
+            raise typer.Exit(code=2)
+
+    # Local Tier 1 FASTQ pre-flight check (samples first 500 reads in <0.5s)
+    detected_read_len: int | None = None
+    if sra:
+        sample_label = sra
+    elif gx_id:
+        sample_label = gx_id
+    else:
+        src_name = (r1 or reads).name  # type: ignore[union-attr]
+        sample_label = re.sub(r"(?:[._-]R?[12](?:_001)?)?\.(?:fastq|fq)(?:\.gz)?$", "", src_name, flags=re.IGNORECASE)
+    if input_mode == "local":
+        try:
+            pf1, pf2 = validate_paired_fastqs(r1 or reads, r2)  # type: ignore[arg-type]
+            detected_read_len = pf1.modal_read_len
+            console.print(
+                f"[green]Pre-flight OK[/green]: {pf1.read_count_sampled} reads sampled | "
+                f"{pf1.modal_read_len} bp | {pf1.phred_scale}" + (f" | Paired R1/R2 matched" if pf2 else "")
+            )
+        except StagingError as exc:
+            console.print(f"[red]Pre-flight failed:[/red] {exc}")
+            raise typer.Exit(code=1)
+
+    # Pre-flight Bracken compatibility guard (Q11=A)
+    selected_bracken_uuid: str | None = None
+    if bracken:
+        matches = db_entry.get("bracken_matches") or []
+        exact = [
+            m for m in matches
+            if detected_read_len is None or m.get("read_length") in (None, detected_read_len)
+        ]
+        if exact:
+            selected_bracken_uuid = str(exact[0]["id"])
+        elif matches:
+            selected_bracken_uuid = str(matches[0]["id"])
+            console.print(
+                f"[yellow]Bracken Notice:[/yellow] Read length {detected_read_len} bp differs from cached Bracken k-mer distribution "
+                f"({matches[0].get('read_length')} bp)."
+            )
+        else:
+            msg = f"Selected Kraken2 DB '{db_entry.get('alias') or db_entry['db_id']}' has no matching Bracken DB on Galaxy."
+            if allow_skip_bracken:
+                console.print(f"[yellow]Warning:[/yellow] {msg} Continuing with Kraken2 only.")
+                bracken = False
+            elif is_tty and typer.confirm(f"{msg} Run Kraken2 only instead?", default=True):
+                bracken = False
+            else:
+                console.print(f"[red]Error:[/red] {msg} Pass --allow-skip-bracken or choose a Bracken-compatible DB (`gx cache list`).")
+                raise typer.Exit(code=2)
+
+    # Determine output path & native `--report` / `--output -` compatibility
+    explicit_class_path: Path | None = None
+    if report is not None:
+        report_path = report
+        if output is not None and output not in {"-", "/dev/null"}:
+            explicit_class_path = Path(output)
+            save_classifications = True
+    elif output is not None and output not in {"-", "/dev/null"}:
+        if Path(output).suffix.lower() == ".report":
+            report_path = Path(output)
+        else:
+            explicit_class_path = Path(output)
+            save_classifications = True
+            report_path = Path(f"{sample_label}.kraken2.report")
+    else:
+        report_path = Path(f"{sample_label}.kraken2.report")
+
+    err_console = Console(stderr=True)
+    is_rep_suffix = report_path.suffix.lower() in {".report", ".tsv", ".txt"}
+    summary_path = report_path.with_suffix(".summary.tsv") if is_rep_suffix else Path(f"{report_path}.summary.tsv")
+    bracken_path = report_path.with_suffix(".bracken.tsv") if is_rep_suffix else Path(f"{report_path}.bracken.tsv")
+    class_target = explicit_class_path or (
+        (report_path.with_suffix(".classifications.tsv") if is_rep_suffix else Path(f"{report_path}.classifications.tsv"))
+        if save_classifications
+        else None
+    )
+    check_targets = [report_path, summary_path] + ([bracken_path] if bracken else []) + ([class_target] if class_target else [])
+    existing = [p for p in check_targets if p.exists()]
+    if existing and not force_overwrite and not dry_run:
+        if is_tty:
+            if not typer.confirm(f"Output file(s) already exist ({', '.join(p.name for p in existing)}). Overwrite?", default=False):
+                raise typer.Exit(code=130)
+        else:
+            err_console.print(f"[red]Error:[/red] Output exists ({existing[0]}). Pass --force to overwrite.")
+            raise typer.Exit(code=2)
+
+    from gx.auth import load_config, normalize_server_url
+
+    target_srv = normalize_server_url(server or str(load_config(paths).get("default_server", "https://usegalaxy.eu")))
+    server_host = target_srv.split("://", 1)[-1].split("/", 1)[0]
+
+    # Run deterministic dispatch algorithm
+    local_bytes = sum(p.stat().st_size for p in local_files)
+    try:
+        plan = plan_kraken2_dispatch(
+            probe,
+            db_label=str(db_entry.get("alias") or db_entry["db_id"]),
+            est_disk_gb=db_entry.get("est_disk_gb"),
+            est_ram_gb=db_entry.get("est_ram_gb"),
+            input_mode=input_mode,
+            local_input_bytes=local_bytes,
+            local_db_path=local_db,
+            force_cloud=force_cloud,
+            force_local=force_local,
+        )
+    except ValueError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=2)
+    render_dispatch_plan(plan, server_label=server_host)
+
+    if is_custom_local_db and plan.kraken2_location == "cloud":
+        err_console.print(
+            f"[red]Error:[/red] Custom local DB {str(local_db)!r} is not on Galaxy CVMFS and cannot run in the cloud; "
+            "install local `kraken2` (with `--force-local` if RAM allows) or choose a CVMFS DB (`gx cache list`)."
+        )
+        raise typer.Exit(code=2)
+
+    if plan.should_prompt_local_faster and not dry_run:
+        if is_tty:
+            err_console.print(
+                "[yellow]Local Run Recommended:[/yellow] This dataset/DB fits your laptop RAM "
+                f"({probe.usable_ram_gb:.1f} GB usable) and would run faster locally without Galaxy queue wait "
+                "(install `kraken2` + DB locally)."
+            )
+            if not typer.confirm("Run on Galaxy cloud anyway?", default=True):
+                raise typer.Exit(code=0)
+        else:
+            err_console.print(
+                "[dim]Note: Dataset/DB fits locally and would run faster with a local kraken2/DB; proceeding to Galaxy cloud.[/dim]"
+            )
+
+    if plan.kraken2_location == "cloud" and dropped_cloud_flags:
+        tip_msg = f"Galaxy manages worker CPU & RAM automatically — dropped {', '.join(dropped_cloud_flags)}."
+        if is_tty and not os.getenv("CI"):
+            import time
+
+            with err_console.status(f"[dim]{tip_msg}[/dim]"):
+                time.sleep(1.1)
+        else:
+            err_console.print(f"[dim]{tip_msg}[/dim]")
+
+    if dry_run:
+        return
+
+    # Local execution branch (only if user workstation fits or --force-local)
+    if plan.kraken2_location == "local":
+        if not (probe.local_kraken2 and local_db and local_db.exists() and (r1 or reads)):
+            err_console.print(
+                "[red]Error:[/red] Local execution requires a working `kraken2` binary, valid `--local-db` directory, and local FASTQ reads."
+            )
+            raise typer.Exit(code=2)
+        if bracken:
+            err_console.print("[yellow]Note:[/yellow] --bracken chaining currently runs on Galaxy cloud only; skipped in local mode.")
+        run_id = uuid.uuid4().hex[:8]
+        state.record_run(
+            paths.state_db,
+            run_id,
+            "gx kraken2",
+            "local",
+            status="running",
+            dispatch={**plan.to_dict(), "output_path": str(report_path), "sample_label": sample_label},
+        )
+        try:
+            with err_console.status("Running Kraken2 locally..."):
+                run_local_kraken2(
+                    probe.local_kraken2,
+                    local_db=local_db,
+                    r1=r1 or reads,  # type: ignore[arg-type]
+                    r2=r2,
+                    report_out=report_path,
+                    threads=max(1, min(threads, probe.cpu_cores)),
+                    use_names=use_names,
+                    confidence=confidence,
+                    min_base_quality=min_base_quality,
+                    minimum_hit_groups=minimum_hit_groups,
+                    quick=quick,
+                    memory_mapping=memory_mapping,
+                    gzip_compressed=gzip_compressed,
+                    use_mpa_style=use_mpa_style,
+                    report_zero_counts=report_zero_counts,
+                    report_minimizer_data=report_minimizer_data,
+                    classifications_out=class_target,
+                )
+        except RuntimeError as exc:
+            state.record_run(paths.state_db, run_id, "gx kraken2", "local", status="error")
+            err_console.print(f"[red]Local Kraken2 failed:[/red] {exc}")
+            raise typer.Exit(code=1)
+        summary = parse_kraken2_report(report_path)
+        write_summary_tsv(summary, summary_path)
+        render_kraken2_summary(summary, sample_label=sample_label)
+        state.log_step(paths.state_db, run_id, "kraken2", "local", tool_id="local_kraken2")
+        state.log_step(paths.state_db, run_id, "report_summary", "local", details={"species_richness": summary.species_richness})
+        state.record_run(paths.state_db, run_id, "gx kraken2", "local", status="ok")
+        saved_parts = [str(report_path), str(summary_path)] + ([str(class_target)] if class_target else [])
+        console.print(f"[green]Saved:[/green] {', '.join(saved_parts)}")
+        return
+
+    # Cloud execution branch on Galaxy (auto-onboard in TTY if not logged in yet!)
+    try:
+        auth_st = get_auth_status(server=server, paths=paths)
+    except AuthError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1)
+    if not auth_st.api_key:
+        if is_tty:
+            err_console.print(f"[bold]First-time setup:[/bold] No Galaxy API key found for {auth_st.server_url}.")
+            _perform_auth_login(server=auth_st.server_url, sync=False, prompt_sync=False)
+            auth_st = get_auth_status(server=auth_st.server_url, paths=paths)
+        else:
+            err_console.print(f"[red]Not authenticated.[/red] Set GX_API_KEY or run: gx auth login --server {auth_st.server_url}")
+            raise typer.Exit(code=1)
+
+    kraken2_tid = get_tool_id("kraken2", server=auth_st.server_url, paths=paths)
+    if not kraken2_tid:
+        try:
+            with err_console.status(f"Syncing tool IDs from {auth_st.server_url}..."):
+                sync_cache(server=auth_st.server_url, with_histories=False, paths=paths)
+        except (AuthError, BioBlendConnectionError, requests.RequestException) as exc:
+            err_console.print(f"[red]Failed to sync tool catalog:[/red] {exc}")
+            raise typer.Exit(code=1)
+        kraken2_tid = get_tool_id("kraken2", server=auth_st.server_url, paths=paths)
+    if not kraken2_tid:
+        err_console.print(f"[red]Error:[/red] Could not resolve Kraken2 tool ID on {auth_st.server_url}.")
+        raise typer.Exit(code=1)
+
+    reminders = state.list_reminders(paths.state_db)
+    if reminders:
+        err_console.print(f"[yellow]Reminder:[/yellow] {len(reminders)} prior remote cleanup item(s) pending (`gx status` / `gx clean`).")
+
+    run_id = uuid.uuid4().hex[:8]
+    dispatch_meta = {
+        **plan.to_dict(),
+        "output_path": str(report_path),
+        "sample_label": sample_label,
+        "bracken_uuid": selected_bracken_uuid if bracken else None,
+    }
+    state.record_run(paths.state_db, run_id, "gx kraken2", auth_st.server_url, status="staging", dispatch=dispatch_meta)
+
+    with make_client(auth_st.server_url, auth_st.api_key) as gi:
+        try:
+            with err_console.status("Checking quota & creating Galaxy run history..."):
+                q_pct, q_nice = check_quota_before_run(gi, ignore_warn=ignore_quota_warn)
+                inputs_hid = get_or_create_inputs_history(gi)
+                run_hid = create_run_history(gi, run_id, "kraken2")
+            if q_pct is not None and q_pct >= 80.0:
+                err_console.print(f"[yellow]Quota Warning:[/yellow] {q_nice} ({q_pct:.0f}% used).")
+            state.record_run(paths.state_db, run_id, "gx kraken2", auth_st.server_url, status="staging", history_id=run_hid)
+
+            if input_mode == "local":
+                state.log_step(paths.state_db, run_id, "preflight_fastq", "local", details={"read_len": detected_read_len})
+
+            input_ref_id = ""
+            is_paired = False
+
+            if input_mode == "ena_sra":
+                assert sra is not None
+                with err_console.status(f"Resolving ENA FASTQ URLs for {sra}..."):
+                    ena_info = resolve_ena_fastq_urls(sra)
+                fetched_via_ena = False
+                if ena_info:
+                    err_console.print(f"[cyan]Cloud-resident ENA fetch[/cyan] ({len(ena_info['urls'])} file(s), 0 MB client upload)...")
+                    try:
+                        hda_ids, is_paired = fetch_ena_urls_to_galaxy(gi, run_hid, ena_info)
+                        if is_paired:
+                            input_ref_id = build_paired_collection(gi, run_hid, hda_ids[0], hda_ids[1], f"{sra}_paired")
+                        else:
+                            input_ref_id = hda_ids[0]
+                        state.log_step(paths.state_db, run_id, "stage_inputs", "cloud", tool_id="POST /api/tools/fetch")
+                        fetched_via_ena = True
+                    except StagingError as exc:
+                        err_console.print(f"[yellow]ENA URL fetch failed ({exc}); falling back to fasterq_dump...[/yellow]")
+                if not fetched_via_ena:
+                    fq_tid = get_tool_id("fasterq_dump", server=auth_st.server_url, paths=paths)
+                    if not fq_tid:
+                        raise GalaxyRunError("ENA URLs unavailable and fasterq_dump tool ID missing from cache.")
+                    err_console.print(f"[cyan]Cloud-resident fasterq_dump fallback[/cyan] for {sra} (0 MB client upload)...")
+                    input_ref_id, is_paired = fetch_accession_via_fasterq(gi, run_hid, sra, fq_tid)
+                    state.log_step(paths.state_db, run_id, "stage_inputs", "cloud", tool_id=fq_tid)
+
+            elif input_mode == "galaxy_id":
+                assert gx_id is not None
+                try:
+                    col = retry_galaxy_call(lambda: gi.dataset_collections.show_dataset_collection(gx_id))
+                    input_ref_id = str(col["id"])
+                    is_paired = col.get("collection_type") == "paired"
+                except BioBlendConnectionError:
+                    copied = retry_galaxy_call(lambda: gi.histories.copy_dataset(run_hid, gx_id, source="hda"))
+                    input_ref_id = str(copied["id"])
+                    is_paired = False
+                state.log_step(paths.state_db, run_id, "stage_inputs", "cloud", tool_id="galaxy_dataset")
+
+            else:
+                staged_cleanup: list[Path] = []
+                try:
+                    up_ids: list[str] = []
+                    for fpath in local_files:
+                        gz_path, created = ensure_gzip_staged(fpath, paths=paths)
+                        if created:
+                            staged_cleanup.append(gz_path)
+                        hda_id, cached = upload_local_fastq_with_dedup(
+                            gi,
+                            server_url=auth_st.server_url,
+                            inputs_history_id=inputs_hid,
+                            local_path=gz_path,
+                            display_name=gz_path.name,
+                            paths=paths,
+                        )
+                        if cached:
+                            console.print(f"[green]SHA-256 deduplication hit[/green] for {fpath.name} (0 MB uploaded).")
+                        copied = retry_galaxy_call(lambda: gi.histories.copy_dataset(run_hid, hda_id, source="hda"))
+                        up_ids.append(str(copied["id"]))
+
+                    if len(up_ids) == 2:
+                        input_ref_id = build_paired_collection(gi, run_hid, up_ids[0], up_ids[1], f"{sample_label}_paired")
+                        is_paired = True
+                    else:
+                        input_ref_id = up_ids[0]
+                        is_paired = False
+                    state.log_step(paths.state_db, run_id, "stage_inputs", "local", tool_id="tus_upload")
+                finally:
+                    for tmp_gz in staged_cleanup:
+                        tmp_gz.unlink(missing_ok=True)
+
+            job_id = submit_kraken2_job(
+                gi,
+                history_id=run_hid,
+                kraken2_tool_id=kraken2_tid,
+                db_id=str(db_entry["db_id"]),
+                input_ref_id=input_ref_id,
+                is_paired=is_paired,
+                use_names=use_names,
+                confidence=confidence,
+                min_base_quality=min_base_quality,
+                minimum_hit_groups=minimum_hit_groups,
+                quick=quick,
+                use_mpa_style=use_mpa_style,
+                report_zero_counts=report_zero_counts,
+                report_minimizer_data=report_minimizer_data,
+            )
+            state.record_run(paths.state_db, run_id, "gx kraken2", auth_st.server_url, status="submitted", history_id=run_hid, job_id=job_id)
+            console.print(f"Submitted Run [bold]{run_id}[/bold] | History: {run_hid} | Job: {job_id}")
+            console.print(f"[dim]Watch live in browser: {auth_st.server_url}/histories/view?id={run_hid}[/dim]")
+
+            poll_job_until_done(gi, run_id=run_id, job_id=job_id, history_id=run_hid, server_url=auth_st.server_url, paths=paths)
+            state.log_step(paths.state_db, run_id, "kraken2", "cloud", tool_id=kraken2_tid, details={"db": db_entry["db_id"]})
+
+            report_hda_id, per_read_id = extract_and_download_report(
+                gi,
+                history_id=run_hid,
+                job_id=job_id,
+                target_path=report_path,
+                save_classifications_path=class_target,
+            )
+
+            if bracken and selected_bracken_uuid:
+                bracken_tid = get_tool_id("bracken", server=auth_st.server_url, paths=paths)
+                if bracken_tid:
+                    b_job = submit_bracken_job(
+                        gi,
+                        history_id=run_hid,
+                        bracken_tool_id=bracken_tid,
+                        report_hda_id=report_hda_id,
+                        kmer_distr_id=selected_bracken_uuid,
+                    )
+                    console.print(f"Chained Bracken job [cyan]{b_job}[/cyan] in same Galaxy history...")
+                    poll_job_until_done(
+                        gi,
+                        run_id=run_id,
+                        job_id=b_job,
+                        history_id=run_hid,
+                        server_url=auth_st.server_url,
+                        paths=paths,
+                        update_run_record=False,
+                    )
+                    extract_bracken_output(gi, history_id=run_hid, job_id=b_job, target_path=bracken_path)
+                    state.log_step(paths.state_db, run_id, "bracken", "cloud", tool_id=bracken_tid)
+                    console.print(f"[green]Bracken saved:[/green] {bracken_path}")
+
+            summary = parse_kraken2_report(report_path)
+            write_summary_tsv(summary, summary_path)
+            render_kraken2_summary(summary, sample_label=sample_label)
+            state.log_step(paths.state_db, run_id, "report_summary", "local", details={"species_richness": summary.species_richness})
+            saved_parts = [str(report_path), str(summary_path)] + ([str(class_target)] if class_target else [])
+            console.print(f"[green]Saved:[/green] {', '.join(saved_parts)}")
+
+            cleanup_status = handle_cleanup_consent(
+                gi,
+                run_id=run_id,
+                server_url=auth_st.server_url,
+                history_id=run_hid,
+                per_read_id=per_read_id,
+                purge_flag=purge,
+                no_interactive=no_interactive,
+                paths=paths,
+            )
+            state.record_run(paths.state_db, run_id, "gx kraken2", auth_st.server_url, status=f"ok ({cleanup_status})", history_id=run_hid, job_id=job_id)
+
+        except KeyboardInterrupt:
+            state.record_run(paths.state_db, run_id, "gx kraken2", auth_st.server_url, status="aborted")
+            err_console.print(f"\n[yellow]Aborted during staging.[/yellow] Run {run_id} marked aborted.")
+            raise typer.Exit(code=130)
+        except (GalaxyRunError, StagingError, BioBlendConnectionError, requests.RequestException) as exc:
+            state.record_run(paths.state_db, run_id, "gx kraken2", auth_st.server_url, status="error")
+            err_console.print(f"[red]Run failed:[/red] {exc}")
+            raise typer.Exit(code=1)
+
+
