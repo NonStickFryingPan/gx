@@ -1,0 +1,582 @@
+name	taxonomy_id	taxonomy_lvl	kraken_assigned_reads	added_reads	new_est_reads	fraction_total_reads
+Bacillus spizizenii	96241	S	905453	86435	991888	0.11306
+Bacillus subtilis	1423	S	4964	14757	19721	0.00225
+Bacillus vallismortis	72361	S	2613	27	2640	0.00030
+Bacillus inaquosorum	483913	S	2353	60	2413	0.00028
+Bacillus velezensis	492670	S	1273	1616	2889	0.00033
+Bacillus amyloliquefaciens	1390	S	230	837	1067	0.00012
+Bacillus siamensis	659243	S	18	2	20	0.00000
+Bacillus stercoris	2054641	S	1418	379	1797	0.00020
+Bacillus halotolerans	260554	S	545	96	641	0.00007
+Bacillus mojavensis	72360	S	528	26	554	0.00006
+Bacillus tequilensis	227866	S	773	10	783	0.00009
+Bacillus atrophaeus	1452	S	728	29	757	0.00009
+Bacillus paralicheniformis	1648923	S	70	2	72	0.00001
+Bacillus licheniformis	1402	S	55	56	111	0.00001
+Bacillus cereus	1396	S	478	1284	1762	0.00020
+Bacillus thuringiensis	1428	S	131	137	268	0.00003
+Bacillus wiedmannii	1890302	S	103	4	107	0.00001
+Bacillus mycoides	1405	S	71	5	76	0.00001
+Bacillus anthracis	1392	S	66	439	505	0.00006
+Bacillus paranthracis	2026186	S	29	13	42	0.00000
+Bacillus rugosus	2715209	S	821	16	837	0.00010
+Bacillus sp. PAMC26543	2762329	S	87	37	124	0.00001
+Bacillus sp. MBGLi79	2070759	S	77	55	132	0.00002
+Bacillus sp. LJBS06	2809036	S	40	51	91	0.00001
+Bacillus sp. OxB-1	98228	S	18	0	18	0.00000
+Bacillus sp. JS	1127744	S	18	21	39	0.00000
+Bacillus sp. MD-5	2009331	S	10	10	20	0.00000
+Bacillus cabrialesii	2487276	S	354	4	358	0.00004
+Bacillus swezeyi	1925020	S	75	0	75	0.00001
+Bacillus pumilus	1408	S	63	0	63	0.00001
+Bacillus gobiensis	1441095	S	63	0	63	0.00001
+Bacillus safensis	561879	S	44	4	48	0.00001
+Bacillus altitudinis	293387	S	43	2	45	0.00001
+Bacillus glycinifermentans	1664069	S	38	0	38	0.00000
+Bacillus fonticola	2728853	S	34	0	34	0.00000
+Bacillus aquiflavi	2672567	S	10	0	10	0.00000
+Lysinibacillus sp. CD3-6	2892541	S	26	2	28	0.00000
+Lysinibacillus timonensis	2086577	S	32	0	32	0.00000
+Priestia megaterium	1404	S	31	2	33	0.00000
+Metabacillus sediminilitoris	2567941	S	24	0	24	0.00000
+Heyndrickxia coagulans	1398	S	12	4	16	0.00000
+Evansella cellulosilytica	1413	S	21	0	21	0.00000
+Cytobacillus oceanisediminis	665099	S	13	5	18	0.00000
+Peribacillus frigoritolerans	450367	S	11	0	11	0.00000
+Listeria monocytogenes	1639	S	131351	820084	951435	0.10845
+Listeria innocua	1642	S	14002	7216	21218	0.00242
+Listeria welshimeri	1643	S	3357	483	3840	0.00044
+Listeria ivanovii	1638	S	3306	959	4265	0.00049
+Listeria seeligeri	1640	S	2533	158	2691	0.00031
+Listeria weihenstephanensis	1006155	S	226	0	226	0.00003
+Listeria grayi	1641	S	207	3	210	0.00002
+Listeria newyorkensis	1497681	S	182	0	182	0.00002
+Listeria sp. PSOL-1	1844999	S	123	0	123	0.00001
+Listeria sp. LM90SB2	2678528	S	42	5750	5792	0.00066
+Staphylococcus aureus	1280	S	351478	530387	881865	0.10052
+Staphylococcus cohnii	29382	S	13681	361	14042	0.00160
+Staphylococcus argenteus	985002	S	1848	36	1884	0.00021
+Staphylococcus schweitzeri	1654388	S	1310	32	1342	0.00015
+Staphylococcus sp. MZ8	2836366	S	244	4472	4716	0.00054
+Staphylococcus sp. MZ9	2836367	S	115	9009	9124	0.00104
+Staphylococcus sp. 17KM0847	2583989	S	50	0	50	0.00001
+Staphylococcus sp. IVB6181	2929481	S	33	0	33	0.00000
+Staphylococcus sp. NRL 22/194	3020908	S	30	44	74	0.00001
+Staphylococcus sp. MI 10-1553	1912064	S	15	0	15	0.00000
+Staphylococcus sp. MZ7	2836365	S	14	1366	1380	0.00016
+Staphylococcus sp. MZ1	2836369	S	10	3792	3802	0.00043
+Staphylococcus simiae	308354	S	710	1	711	0.00008
+Staphylococcus epidermidis	1282	S	421	5	426	0.00005
+Staphylococcus pseudintermedius	283734	S	326	10	336	0.00004
+Staphylococcus delphini	53344	S	20	0	20	0.00000
+Staphylococcus capitis	29388	S	271	5	276	0.00003
+Staphylococcus pasteuri	45972	S	250	2	252	0.00003
+Staphylococcus haemolyticus	1283	S	208	8	216	0.00002
+Staphylococcus debuckii	2044912	S	205	3	208	0.00002
+Staphylococcus lugdunensis	28035	S	196	1	197	0.00002
+Staphylococcus saccharolyticus	33028	S	192	0	192	0.00002
+Staphylococcus warneri	1292	S	191	11	202	0.00002
+Staphylococcus arlettae	29378	S	174	2	176	0.00002
+Staphylococcus agnetis	985762	S	167	1	168	0.00002
+Staphylococcus hominis	1290	S	166	2	168	0.00002
+Staphylococcus caprae	29380	S	142	1	143	0.00002
+Staphylococcus saprophyticus	29385	S	127	33	160	0.00002
+Staphylococcus simulans	1286	S	89	0	89	0.00001
+Staphylococcus xylosus	1288	S	80	1	81	0.00001
+Staphylococcus devriesei	586733	S	73	0	73	0.00001
+Staphylococcus lutrae	155085	S	68	0	68	0.00001
+Staphylococcus kloosii	29384	S	55	0	55	0.00001
+Staphylococcus nepalensis	214473	S	54	0	54	0.00001
+Staphylococcus edaphicus	1955013	S	47	0	47	0.00001
+Staphylococcus gallinarum	1293	S	45	0	45	0.00001
+Staphylococcus hyicus	1284	S	44	0	44	0.00001
+Staphylococcus chromogenes	46126	S	39	0	39	0.00000
+Staphylococcus lloydii	2781774	S	38	0	38	0.00000
+Staphylococcus pettenkoferi	170573	S	37	0	37	0.00000
+Staphylococcus auricularis	29379	S	37	0	37	0.00000
+Staphylococcus succinus	61015	S	36	0	36	0.00000
+Staphylococcus ratti	2892440	S	35	0	35	0.00000
+Staphylococcus shinii	2912228	S	33	0	33	0.00000
+Staphylococcus carnosus	1281	S	32	0	32	0.00000
+Staphylococcus felis	46127	S	31	0	31	0.00000
+Staphylococcus condimenti	70255	S	30	0	30	0.00000
+Staphylococcus equorum	246432	S	28	7	35	0.00000
+Staphylococcus piscifermentans	70258	S	28	0	28	0.00000
+Staphylococcus casei	201828	S	25	0	25	0.00000
+Staphylococcus rostri	522262	S	19	0	19	0.00000
+Staphylococcus pseudoxylosus	2282419	S	17	0	17	0.00000
+Staphylococcus muscae	1294	S	13	0	13	0.00000
+Staphylococcus schleiferi	1295	S	11	0	11	0.00000
+Staphylococcus coagulans	74706	S	10	0	10	0.00000
+Mammaliicoccus sciuri	1296	S	19	2	21	0.00000
+Paenibacillus polymyxa	1406	S	17	6	23	0.00000
+Enterococcus faecalis	1351	S	811952	202680	1014632	0.11566
+Enterococcus faecium	1352	S	532	1506	2038	0.00023
+uncultured Enterococcus sp.	167972	S	337	0	337	0.00004
+Enterococcus rotai	118060	S	302	0	302	0.00003
+Enterococcus mundtii	53346	S	249	1	250	0.00003
+Enterococcus sp. CoE-012-22	3031993	S	99	1	100	0.00001
+Enterococcus sp. DA9	2603296	S	78	228	306	0.00003
+Enterococcus cecorum	44008	S	172	1	173	0.00002
+Enterococcus wangshanyuanii	2005703	S	170	0	170	0.00002
+Enterococcus saccharolyticus	41997	S	156	0	156	0.00002
+Enterococcus thailandicus	417368	S	143	1	144	0.00002
+Enterococcus hirae	1354	S	142	5	147	0.00002
+Enterococcus raffinosus	71452	S	131	2	133	0.00002
+Enterococcus durans	53345	S	108	3	111	0.00001
+Enterococcus dispar	44009	S	81	2	83	0.00001
+Enterococcus avium	33945	S	50	1	51	0.00001
+Enterococcus casseliflavus	37734	S	44	16	60	0.00001
+Enterococcus gilvus	160453	S	39	0	39	0.00000
+Enterococcus saigonensis	1805431	S	30	1	31	0.00000
+Vagococcus lutrae	81947	S	42	5	47	0.00001
+Tetragenococcus halophilus	51669	S	11	1	12	0.00000
+Limosilactobacillus fermentum	1613	S	905757	23405	929162	0.10591
+Limosilactobacillus reuteri	1598	S	92	2	94	0.00001
+Lactiplantibacillus plantarum	1590	S	253	22	275	0.00003
+Lactobacillus delbrueckii	1584	S	198	10	208	0.00002
+Lactobacillus helveticus	1587	S	16	1	17	0.00000
+Weissella paramesenteroides	1249	S	204	4	208	0.00002
+Lacticaseibacillus paracasei	1597	S	98	9	107	0.00001
+Ligilactobacillus animalis	1605	S	41	3	44	0.00001
+Ligilactobacillus salivarius	1624	S	28	0	28	0.00000
+Ligilactobacillus murinus	1622	S	23	4	27	0.00000
+Latilactobacillus curvatus	28038	S	70	1	71	0.00001
+Latilactobacillus sakei	1599	S	35	0	35	0.00000
+Pediococcus acidilactici	1254	S	29	3	32	0.00000
+Levilactobacillus brevis	1580	S	34	1	35	0.00000
+Companilactobacillus farciminis	1612	S	20	1	21	0.00000
+Fructilactobacillus sanfranciscensis	1625	S	19	2	21	0.00000
+Paucilactobacillus nenjiangensis	1296540	S	16	0	16	0.00000
+Streptococcus thermophilus	1308	S	116	9	125	0.00001
+Streptococcus pyogenes	1314	S	25	0	25	0.00000
+Streptococcus agalactiae	1311	S	19	8	27	0.00000
+Streptococcus suis	1307	S	13	1	14	0.00000
+Streptococcus infantis	68892	S	10	0	10	0.00000
+Lactococcus paracarnosus	2749962	S	11	5	16	0.00000
+Clostridium bornimense	1216932	S	18	3	21	0.00000
+Clostridium tyrobutyricum	1519	S	18	0	18	0.00000
+Clostridium botulinum	1491	S	10	17	27	0.00000
+Hungatella xylanolytica	384636	S	15	0	15	0.00000
+Clostridioides difficile	1496	S	21	59	80	0.00001
+Mycobacterium canettii	78331	S	4028	302	4330	0.00049
+Mycobacterium sp. Z3061	3073562	S	26	1	27	0.00000
+Mycolicibacter sp. MYC123	2855502	S	58	17	75	0.00001
+Actinomyces oris	544580	S	529	267	796	0.00009
+Streptomyces lividans	1916	S	18	181	199	0.00002
+Tropheryma whipplei	2039	S	11	0	11	0.00000
+Gardnerella vaginalis	2702	S	10	6	16	0.00000
+Eggerthella guodeyinii	2690837	S	16	0	16	0.00000
+Mycoplasmoides gallisepticum	2096	S	60	1	61	0.00001
+Mycoplasmopsis felis	33923	S	10	2	12	0.00000
+Salmonella enterica	28901	S	466052	882266	1348318	0.15369
+Salmonella bongori	54736	S	2398	107	2505	0.00029
+Salmonella sp. SA14318	3030529	S	80	50	130	0.00001
+Salmonella sp. 2018103	2991700	S	61	175	236	0.00003
+Salmonella sp. 3C	2979871	S	37	373	410	0.00005
+Salmonella sp. SSDFZ54	2500542	S	26	169	195	0.00002
+Salmonella sp.	599	S	25	31	56	0.00001
+Salmonella sp. SCFS4	2725417	S	16	243	259	0.00003
+Salmonella sp. A7	2874627	S	15	31	46	0.00001
+Salmonella sp. SA17155	3030530	S	13	499	512	0.00006
+Salmonella sp. JXY0409-18	2879113	S	12	36	48	0.00001
+Salmonella sp. SAL-045	2816951	S	11	1060	1071	0.00012
+Escherichia coli	562	S	183863	676284	860147	0.09805
+Escherichia albertii	208962	S	2940	141	3081	0.00035
+Escherichia fergusonii	564	S	1759	601	2360	0.00027
+Escherichia marmotae	1499973	S	1622	68	1690	0.00019
+Escherichia sp. E4742	2044467	S	1125	69	1194	0.00014
+Escherichia sp. HH091_1A	2509662	S	119	349	468	0.00005
+Escherichia sp. SCLE84	2725997	S	41	386	427	0.00005
+Escherichia sp. KS167_9B	2509666	S	31	124	155	0.00002
+Shigella flexneri	623	S	2209	20033	22242	0.00254
+Shigella dysenteriae	622	S	1627	1949	3576	0.00041
+Shigella boydii	621	S	918	2987	3905	0.00045
+Shigella sonnei	624	S	408	1337	1745	0.00020
+Citrobacter freundii	546	S	316	591	907	0.00010
+Citrobacter portucalensis	1639133	S	216	156	372	0.00004
+Citrobacter braakii	57706	S	177	767	944	0.00011
+Citrobacter sedlakii	67826	S	56	34	90	0.00001
+Citrobacter werkmanii	67827	S	56	90	146	0.00002
+Citrobacter freundii complex sp. CFNIH2	2066049	S	28	14	42	0.00000
+Citrobacter sp. RHB25-C09	2742624	S	160	5	165	0.00002
+Citrobacter sp. S171	2971264	S	74	78	152	0.00002
+Citrobacter sp. R56	1573676	S	53	59	112	0.00001
+Citrobacter amalonaticus	35703	S	185	186	371	0.00004
+Citrobacter rodentium	67825	S	153	25	178	0.00002
+Citrobacter farmeri	67824	S	145	8	153	0.00002
+Citrobacter koseri	545	S	112	69	181	0.00002
+Citrobacter tructae	2562449	S	86	3	89	0.00001
+Citrobacter arsenatis	2546350	S	75	8	83	0.00001
+Citrobacter cronae	1748967	S	49	179	228	0.00003
+Citrobacter pasteurii	1563222	S	37	18	55	0.00001
+Enterobacter hormaechei	158836	S	443	749	1192	0.00014
+Enterobacter cloacae	550	S	189	70	259	0.00003
+Enterobacter asburiae	61645	S	160	65	225	0.00003
+Enterobacter kobei	208224	S	112	81	193	0.00002
+Enterobacter sichuanensis	2071710	S	96	3	99	0.00001
+Enterobacter cancerogenus	69218	S	90	1	91	0.00001
+Enterobacter roggenkampii	1812935	S	80	11	91	0.00001
+Enterobacter ludwigii	299767	S	76	53	129	0.00001
+Enterobacter chuandaensis	2497875	S	54	3	57	0.00001
+Enterobacter cloacae complex sp.	2027919	S	21	1	22	0.00000
+Enterobacter chengduensis	2494701	S	18	1	19	0.00000
+Enterobacter pasteurii	3029761	S	11	2	13	0.00000
+Enterobacter sp. JUb54	2724468	S	92	0	92	0.00001
+Enterobacter sp. Colony194	2866201	S	72	8	80	0.00001
+Enterobacter sp. RHBSTW-00994	2742676	S	65	0	65	0.00001
+Enterobacter sp. 638	399742	S	52	8	60	0.00001
+Enterobacter sp. C2	2870346	S	47	0	47	0.00001
+Enterobacter sp. PGRG2	3104013	S	20	36	56	0.00001
+Enterobacter sp. CP102	2976431	S	18	1	19	0.00000
+Enterobacter sp. SA187	1914861	S	18	29	47	0.00001
+Enterobacter mori	539813	S	119	5	124	0.00001
+Enterobacter bugandensis	881260	S	61	12	73	0.00001
+Enterobacter oligotrophicus	2478464	S	53	1	54	0.00001
+Enterobacter huaxiensis	2494702	S	39	1	40	0.00000
+Enterobacter soli	885040	S	28	1	29	0.00000
+Klebsiella pneumoniae	573	S	1025	1365	2390	0.00027
+Klebsiella quasipneumoniae	1463165	S	159	20	179	0.00002
+Klebsiella huaxiensis	2153354	S	141	1	142	0.00002
+Klebsiella aerogenes	548	S	137	2	139	0.00002
+Klebsiella michiganensis	1134687	S	135	15	150	0.00002
+Klebsiella oxytoca	571	S	122	2	124	0.00001
+Klebsiella variicola	244366	S	91	21	112	0.00001
+Klebsiella electrica	1259973	S	37	1	38	0.00000
+Klebsiella africana	2489010	S	28	0	28	0.00000
+Klebsiella quasivariicola	2026240	S	25	1	26	0.00000
+Klebsiella grimontii	2058152	S	19	5	24	0.00000
+Raoultella ornithinolytica	54291	S	125	113	238	0.00003
+Raoultella planticola	575	S	40	2	42	0.00000
+Raoultella terrigena	577	S	30	0	30	0.00000
+Raoultella sp. HC6	2923366	S	15	0	15	0.00000
+Kosakonia sp. ML.JS2a	2980557	S	43	7	50	0.00001
+Kosakonia sp. SMBL-WEM22	2725560	S	29	11	40	0.00000
+Kosakonia sp. MUSA4	2067958	S	21	12	33	0.00000
+Kosakonia sp. CCTCC M2018092	2492396	S	21	27	48	0.00001
+Kosakonia cowanii	208223	S	85	44	129	0.00001
+Kosakonia sacchari	1158459	S	55	15	70	0.00001
+Kosakonia oryzendophytica	1005665	S	54	9	63	0.00001
+Kosakonia oryzae	497725	S	34	22	56	0.00001
+Kosakonia pseudosacchari	1646340	S	34	10	44	0.00001
+Kosakonia arachidis	551989	S	29	3	32	0.00000
+Kosakonia radicincitans	283686	S	21	16	37	0.00000
+Leclercia adecarboxylata	83655	S	161	140	301	0.00003
+Leclercia sp. 29361	2714951	S	28	27	55	0.00001
+Leclercia pneumoniae	2815358	S	64	1	65	0.00001
+Kluyvera intermedia	61648	S	102	1	103	0.00001
+Kluyvera ascorbata	51288	S	90	52	142	0.00002
+Kluyvera cryocrescens	580	S	75	1	76	0.00001
+Kluyvera genomosp. 3	2774055	S	10	20	30	0.00000
+Cronobacter sakazakii	28141	S	90	77	167	0.00002
+Cronobacter condimenti	1163710	S	47	6	53	0.00001
+Cronobacter dublinensis	413497	S	42	8	50	0.00001
+Cronobacter universalis	535744	S	20	11	31	0.00000
+Cronobacter malonaticus	413503	S	12	9	21	0.00000
+Cedecea neteri	158822	S	189	14	203	0.00002
+Cedecea sp. FDAARGOS_727	2545798	S	69	4	73	0.00001
+Cedecea lapagei	158823	S	24	3	27	0.00000
+Buttiauxella sp. WJP83	2986951	S	59	22	81	0.00001
+Buttiauxella sp. R73	3073902	S	25	9	34	0.00000
+Buttiauxella agrestis	82977	S	48	2	50	0.00001
+Buttiauxella ferragutiae	82989	S	12	44	56	0.00001
+Lelliottia sp. WB101	2153385	S	23	33	56	0.00001
+Lelliottia sp. AC1	2067959	S	13	21	34	0.00000
+Lelliottia amnigena	61646	S	86	3	89	0.00001
+[Enterobacter] lignolyticus	1334193	S	91	1	92	0.00001
+Pluralibacter gergoviae	61647	S	83	1	84	0.00001
+Superficieibacter sp. HKU1	3031919	S	152	0	152	0.00002
+Trabulsiella odontotermitis	379893	S	142	1	143	0.00002
+Atlantibacter hermannii	565	S	85	4	89	0.00001
+Atlantibacter subterranea	255519	S	48	6	54	0.00001
+Pseudocitrobacter corydidari	2891570	S	106	1	107	0.00001
+Siccibacter colletis	1505757	S	103	0	103	0.00001
+Yokenella regensburgei	158877	S	89	1	90	0.00001
+Jejubacter calystegiae	2579935	S	84	0	84	0.00001
+Symbiopectobacterium purcellii	2871826	S	36	7	43	0.00000
+Scandinavium goeteborgense	1851514	S	72	0	72	0.00001
+Shimwellia blattae	563	S	61	0	61	0.00001
+Plesiomonas shigelloides	703	S	40	0	40	0.00000
+Pseudescherichia vulneris	566	S	39	0	39	0.00000
+Serratia symbiotica	138074	S	30	0	30	0.00000
+Serratia marcescens	615	S	13	14	27	0.00000
+Yersinia enterocolitica	630	S	28	0	28	0.00000
+Yersinia pestis	632	S	15	12	27	0.00000
+Proteus mirabilis	584	S	40	43	83	0.00001
+Morganella morganii	582	S	18	6	24	0.00000
+Pseudomonas aeruginosa	287	S	589904	745484	1335388	0.15222
+Pseudomonas citronellolis	53408	S	216	19	235	0.00003
+Pseudomonas alcaligenes	43263	S	167	1	168	0.00002
+Pseudomonas paraeruginosa	2994495	S	167	284	451	0.00005
+Pseudomonas furukawaii	1149133	S	151	0	151	0.00002
+Pseudomonas mendocina	300	S	131	2	133	0.00002
+Pseudomonas multiresinivorans	95301	S	71	3	74	0.00001
+Pseudomonas nitroreducens	46680	S	40	7	47	0.00001
+Pseudomonas resinovorans	53412	S	110	1	111	0.00001
+Pseudomonas sp. ZM23	2961893	S	201	24	225	0.00003
+Pseudomonas sp. ATCC 13867	1294143	S	183	65	248	0.00003
+Pseudomonas sp. PDNC002	2811422	S	172	46	218	0.00002
+Pseudomonas sp. PS1(2021)	2866282	S	165	324	489	0.00006
+Pseudomonas sp. 273	75692	S	163	24	187	0.00002
+Pseudomonas sp. GCEP-101	2974552	S	162	45	207	0.00002
+Pseudomonas sp. SCB32	2653853	S	144	42	186	0.00002
+Pseudomonas sp. PSE14	3016341	S	123	46	169	0.00002
+Pseudomonas sp. Q1-7	3020843	S	107	8	115	0.00001
+Pseudomonas sp. AN-1	3096605	S	92	3	95	0.00001
+Pseudomonas sp. LS44	1357074	S	85	2	87	0.00001
+Pseudomonas sp. SO81	2983246	S	82	5	87	0.00001
+Pseudomonas sp. DY-1	1755504	S	82	5	87	0.00001
+Pseudomonas sp. FDAARGOS_761	2545800	S	81	208	289	0.00003
+Pseudomonas sp. DTU_2021_1001937_2_SI_NGA_ILE_001	3077589	S	78	4	82	0.00001
+Pseudomonas sp. C9-3	3078264	S	78	35	113	0.00001
+Pseudomonas sp. BT-42-2	2986927	S	76	6	82	0.00001
+Pseudomonas sp. TCU-HL1	1856685	S	75	5	80	0.00001
+Pseudomonas sp. ABC1	2748080	S	72	1	73	0.00001
+Pseudomonas sp. CC6-YY-74	1930532	S	65	1	66	0.00001
+Pseudomonas sp. HR96	1027966	S	63	2	65	0.00001
+Pseudomonas sp. MM211	2866808	S	57	1	58	0.00001
+Pseudomonas sp. L5B5	2883205	S	55	5	60	0.00001
+Pseudomonas sp. KNUC1026	2893890	S	54	0	54	0.00001
+Pseudomonas sp. LPB0260	2614442	S	53	3	56	0.00001
+Pseudomonas sp. Ost2	2678260	S	51	3	54	0.00001
+Pseudomonas sp. J452	2898441	S	51	3	54	0.00001
+Pseudomonas sp. B11D7D	2735906	S	48	4	52	0.00001
+Pseudomonas sp. BSw22131	3002903	S	46	1	47	0.00001
+Pseudomonas sp. StFLB209	1028989	S	46	1	47	0.00001
+Pseudomonas sp. SG20056	3074146	S	46	4	50	0.00001
+Pseudomonas sp. DG56-2	2320270	S	37	1	38	0.00000
+Pseudomonas sp. TUM22785	3019098	S	37	5	42	0.00000
+Pseudomonas sp. 7SR1	1881017	S	35	3	38	0.00000
+Pseudomonas sp. SL4(2022)	2994661	S	35	3	38	0.00000
+Pseudomonas sp. ADPe	2774873	S	34	43	77	0.00001
+Pseudomonas sp. WJP1	2986947	S	34	5	39	0.00000
+Pseudomonas sp. MTM4	2705472	S	33	0	33	0.00000
+Pseudomonas sp. KU26590	2991051	S	30	2	32	0.00000
+Pseudomonas sp. p1(2021b)	2874628	S	30	10	40	0.00000
+Pseudomonas sp. Pc102	2678261	S	29	5	34	0.00000
+Pseudomonas sp. PIA16	2931382	S	29	1	30	0.00000
+Pseudomonas sp. LRP2-20	2944234	S	28	3	31	0.00000
+Pseudomonas sp. MM227	3019968	S	27	1	28	0.00000
+Pseudomonas sp. B111	2944252	S	26	119	145	0.00002
+Pseudomonas sp. Marseille-Q3773	2866592	S	25	6	31	0.00000
+Pseudomonas sp. P5_109	3043441	S	24	7	31	0.00000
+Pseudomonas sp. LS1212	2972478	S	24	1	25	0.00000
+Pseudomonas sp. Cab53	2678258	S	24	6	30	0.00000
+Pseudomonas sp. Leaf58	1736226	S	23	2	25	0.00000
+Pseudomonas sp. KU43P	2487887	S	22	2	24	0.00000
+Pseudomonas sp. PSKL.D1	3029060	S	21	1	22	0.00000
+Pseudomonas sp. B21-056	2895495	S	20	5	25	0.00000
+Pseudomonas sp. FP198	2954084	S	19	2	21	0.00000
+Pseudomonas sp. M1	95619	S	19	25	44	0.00001
+Pseudomonas sp. P8_241	3043445	S	19	2	21	0.00000
+Pseudomonas sp. HLS-6	2049589	S	19	0	19	0.00000
+Pseudomonas sp. LS.1a	2920387	S	19	5	24	0.00000
+Pseudomonas sp. LG1E9	2219057	S	18	7	25	0.00000
+Pseudomonas sp. S09G 359	2054919	S	18	4	22	0.00000
+Pseudomonas sp. REST10	2512235	S	18	70	88	0.00001
+Pseudomonas sp. 2hn	2866626	S	18	15	33	0.00000
+Pseudomonas sp.	306	S	18	1	19	0.00000
+Pseudomonas sp. OE 28.3	2745519	S	18	14	32	0.00000
+Pseudomonas sp. RtIB026	2749999	S	17	13	30	0.00000
+Pseudomonas sp. MH9.2	3048629	S	17	0	17	0.00000
+Pseudomonas sp. St316	2678257	S	17	8	25	0.00000
+Pseudomonas sp. Z8(2022)	2962597	S	17	3	20	0.00000
+Pseudomonas sp. ADAK18	2730848	S	17	2	19	0.00000
+Pseudomonas sp. FP453	2954094	S	17	5	22	0.00000
+Pseudomonas sp. MM213	2866807	S	16	4	20	0.00000
+Pseudomonas sp. M30-35	1981174	S	16	0	16	0.00000
+Pseudomonas sp. OIL-1	2706126	S	16	1	17	0.00000
+Pseudomonas sp. JBR1	3020907	S	16	1	17	0.00000
+Pseudomonas sp. GOM7	2998079	S	16	155	171	0.00002
+Pseudomonas sp. Tri1	2823875	S	15	3	18	0.00000
+Pseudomonas sp. URMO17WK12:I11	1283291	S	15	10	25	0.00000
+Pseudomonas sp. 15A4	2804761	S	15	3	18	0.00000
+Pseudomonas sp. S35	1573719	S	14	4	18	0.00000
+Pseudomonas sp. D3	517398	S	14	21	35	0.00000
+Pseudomonas sp. HS-18	2879114	S	14	14	28	0.00000
+Pseudomonas sp. HN11	1344094	S	14	2	16	0.00000
+Pseudomonas sp. FP597	2954096	S	13	3	16	0.00000
+Pseudomonas sp. B21-028	2895480	S	13	3	16	0.00000
+Pseudomonas sp. CCC3.1	3048607	S	13	1	14	0.00000
+Pseudomonas sp. gcc21	2726989	S	12	1	13	0.00000
+Pseudomonas sp. G2-4	1506334	S	12	3	15	0.00000
+Pseudomonas sp. Seg1	2678259	S	12	4	16	0.00000
+Pseudomonas sp. B21-040	2895486	S	12	2	14	0.00000
+Pseudomonas sp. N3-W	2975049	S	12	1	13	0.00000
+Pseudomonas sp. NIBR-H-19	2901380	S	12	3	15	0.00000
+Pseudomonas sp. ADAK13	2730847	S	12	3	15	0.00000
+Pseudomonas sp. S34	1573718	S	12	4	16	0.00000
+Pseudomonas sp. FP2309	2954091	S	12	2	14	0.00000
+Pseudomonas sp. Lz4W	1206777	S	11	0	11	0.00000
+Pseudomonas sp. DC1.2	3048622	S	11	0	11	0.00000
+Pseudomonas sp. 10S4	3048583	S	11	2	13	0.00000
+Pseudomonas sp. MRSN 12121	1611770	S	11	2	13	0.00000
+Pseudomonas sp. FP2335	2954092	S	10	2	12	0.00000
+Pseudomonas sp. DR48	2871095	S	10	2	12	0.00000
+Pseudomonas sp. B21-054	2895494	S	10	3	13	0.00000
+Pseudomonas sp. Y5-11	2749808	S	10	86	96	0.00001
+Pseudomonas sp. LTJR-52	2479392	S	10	0	10	0.00000
+Pseudomonas sp. AO-1	2855434	S	10	23	33	0.00000
+Pseudomonas sp. SK3(2021)	2841064	S	10	2	12	0.00000
+Pseudomonas sp. BW7P1	2973088	S	10	2	12	0.00000
+Pseudomonas sp. CCOS 191	1649877	S	10	12	22	0.00000
+Pseudomonas sp. NS1(2017)	2025658	S	10	4	14	0.00000
+Pseudomonas tolaasii	29442	S	345	10	355	0.00004
+Pseudomonas fluorescens	294	S	248	13	261	0.00003
+Pseudomonas orientalis	76758	S	56	2	58	0.00001
+Pseudomonas synxantha	47883	S	40	9	49	0.00001
+Pseudomonas corrugata	47879	S	30	1	31	0.00000
+Pseudomonas rhodesiae	76760	S	30	1	31	0.00000
+Pseudomonas koreensis	198620	S	29	4	33	0.00000
+Pseudomonas mucidolens	46679	S	25	0	25	0.00000
+Pseudomonas azotoformans	47878	S	21	8	29	0.00000
+Pseudomonas poae	200451	S	21	2	23	0.00000
+Pseudomonas trivialis	200450	S	21	1	22	0.00000
+Pseudomonas marginalis	298	S	17	9	26	0.00000
+Pseudomonas congelans	200452	S	13	0	13	0.00000
+Pseudomonas granadensis	1421430	S	11	0	11	0.00000
+Pseudomonas mediterranea	183795	S	11	0	11	0.00000
+Pseudomonas brenneri	129817	S	10	0	10	0.00000
+Pseudomonas moraviensis	321662	S	10	1	11	0.00000
+Pseudomonas putida	303	S	407	81	488	0.00006
+Pseudomonas fulva	47880	S	127	15	142	0.00002
+Pseudomonas oryzihabitans	47885	S	75	1	76	0.00001
+Pseudomonas mosselii	78327	S	41	1	42	0.00000
+Pseudomonas wadenswilerensis	1785161	S	33	0	33	0.00000
+Pseudomonas plecoglossicida	70775	S	26	2	28	0.00000
+Pseudomonas inefficax	2078786	S	12	0	12	0.00000
+Pseudomonas sp. SGAir0191	2217867	S	12	0	12	0.00000
+Pseudomonas chlororaphis	587753	S	229	32	261	0.00003
+Pseudomonas protegens	380021	S	122	13	135	0.00002
+Pseudomonas fragi	296	S	41	2	43	0.00000
+Pseudomonas lundensis	86185	S	25	0	25	0.00000
+Pseudomonas piscis	2614538	S	13	1	14	0.00000
+Pseudomonas syringae	317	S	88	78	166	0.00002
+Pseudomonas viridiflava	33069	S	59	2	61	0.00001
+Pseudomonas asturiensis	1190415	S	19	1	20	0.00000
+Pseudomonas syringae group genomosp. 7	251699	S	15	2	17	0.00000
+Pseudomonas cichorii	36746	S	11	2	13	0.00000
+Pseudomonas otitidis	319939	S	293	1	294	0.00003
+Pseudomonas knackmussii	65741	S	274	4	278	0.00003
+Pseudomonas benzenivorans	556533	S	181	0	181	0.00002
+Pseudomonas psychrotolerans	237610	S	123	1	124	0.00001
+Pseudomonas lalkuanensis	2604832	S	122	0	122	0.00001
+Pseudomonas cavernae	2320867	S	121	0	121	0.00001
+Pseudomonas entomophila	312306	S	107	1	108	0.00001
+Pseudomonas oryzae	1392877	S	106	0	106	0.00001
+Pseudomonas guangdongensis	1245526	S	94	0	94	0.00001
+Pseudomonas tohonis	2725477	S	78	4	82	0.00001
+Pseudomonas solani	2731552	S	67	3	70	0.00001
+Pseudomonas campi	2731681	S	63	0	63	0.00001
+Pseudomonas seleniipraecipitans	640205	S	61	0	61	0.00001
+Pseudomonas cremoricolorata	157783	S	60	0	60	0.00001
+Pseudomonas eucalypticola	2599595	S	60	0	60	0.00001
+Pseudomonas alkylphenolica	237609	S	58	0	58	0.00001
+Pseudomonas parafulva	157782	S	57	0	57	0.00001
+Pseudomonas argentinensis	289370	S	49	0	49	0.00001
+Pseudomonas vanderleydeniana	2745495	S	49	0	49	0.00001
+Pseudomonas marincola	437900	S	44	0	44	0.00001
+Pseudomonas muyukensis	2842357	S	41	0	41	0.00000
+uncultured Pseudomonas sp.	114707	S	40	0	40	0.00000
+Pseudomonas saudiphocaensis	1499686	S	40	0	40	0.00000
+Pseudomonas guguanensis	1198456	S	39	1	40	0.00000
+Pseudomonas baltica	2762576	S	34	0	34	0.00000
+Pseudomonas promysalinigenes	485898	S	34	0	34	0.00000
+Pseudomonas sediminis	1691904	S	32	0	32	0.00000
+Pseudomonas pohangensis	364197	S	31	0	31	0.00000
+Pseudomonas xantholysinigenes	2745490	S	31	0	31	0.00000
+Pseudomonas hydrolytica	2493633	S	30	1	31	0.00000
+Pseudomonas tructae	2518644	S	28	0	28	0.00000
+Pseudomonas simiae	321846	S	27	0	27	0.00000
+Pseudomonas chengduensis	489632	S	27	3	30	0.00000
+Pseudomonas coleopterorum	1605838	S	26	0	26	0.00000
+Pseudomonas berkeleyensis	2726956	S	25	0	25	0.00000
+Pseudomonas izuensis	2684212	S	25	0	25	0.00000
+Pseudomonas phenolilytica	2746321	S	24	0	24	0.00000
+Pseudomonas brassicacearum	930166	S	24	4	28	0.00000
+Pseudomonas umsongensis	198618	S	24	0	24	0.00000
+Pseudomonas rhizosphaerae	216142	S	24	0	24	0.00000
+Pseudomonas frederiksbergensis	104087	S	23	0	23	0.00000
+Pseudomonas agarici	46677	S	22	0	22	0.00000
+Pseudomonas atacamensis	2565368	S	22	2	24	0.00000
+Pseudomonas asiatica	2219225	S	22	11	33	0.00000
+Pseudomonas fakonensis	2842355	S	22	0	22	0.00000
+Pseudomonas kielensis	2762577	S	21	0	21	0.00000
+Pseudomonas yamanorum	515393	S	21	0	21	0.00000
+Pseudomonas wenzhouensis	2906062	S	21	0	21	0.00000
+Pseudomonas lurida	244566	S	21	0	21	0.00000
+Pseudomonas extremaustralis	359110	S	20	0	20	0.00000
+Pseudomonas kermanshahensis	2745482	S	20	1	21	0.00000
+Pseudomonas graminis	158627	S	19	0	19	0.00000
+Pseudomonas thivervalensis	86265	S	19	0	19	0.00000
+Pseudomonas xanthosomatis	2842356	S	17	0	17	0.00000
+Pseudomonas hamedanensis	2745504	S	16	0	16	0.00000
+Pseudomonas antarctica	219572	S	16	1	17	0.00000
+Pseudomonas toyotomiensis	554344	S	16	1	17	0.00000
+Pseudomonas viciae	2505979	S	16	0	16	0.00000
+Pseudomonas palleroniana	191390	S	15	0	15	0.00000
+Pseudomonas asgharzadehiana	2842349	S	14	0	14	0.00000
+Pseudomonas soli	1306993	S	13	3	16	0.00000
+Pseudomonas laurentiana	2364649	S	12	0	12	0.00000
+Pseudomonas taetrolens	47884	S	12	0	12	0.00000
+Pseudomonas serboccidentalis	2964670	S	12	0	12	0.00000
+Pseudomonas kribbensis	1628086	S	12	1	13	0.00000
+Pseudomonas phytophila	2867264	S	12	0	12	0.00000
+Pseudomonas luteola	47886	S	11	0	11	0.00000
+Pseudomonas laurylsulfatiphila	2011015	S	11	0	11	0.00000
+Pseudomonas alcaliphila	101564	S	11	0	11	0.00000
+Pseudomonas silesiensis	1853130	S	11	0	11	0.00000
+Pseudomonas khazarica	2502979	S	11	0	11	0.00000
+Pseudomonas prosekii	1148509	S	11	0	11	0.00000
+Pseudomonas zeae	2745510	S	10	0	10	0.00000
+Pseudomonas cucumis	2954082	S	10	0	10	0.00000
+Pseudomonas donghuensis	1163398	S	10	2	12	0.00000
+Pseudomonas maumuensis	2842354	S	10	0	10	0.00000
+Pseudomonas siliginis	2842346	S	10	1	11	0.00000
+Stutzerimonas stutzeri	316	S	13	1	14	0.00000
+Xanthomonas euvesicatoria	456327	S	306	169	475	0.00005
+Xanthomonas hyacinthi	56455	S	28	0	28	0.00000
+Xanthomonas campestris	339	S	20	4	24	0.00000
+Stenotrophomonas maltophilia	40324	S	19	4	23	0.00000
+Vibrio anguillarum	55601	S	150	5	155	0.00002
+Photobacterium damselae	38293	S	25	4	29	0.00000
+Pseudoalteromonas sp. 3J6	649161	S	40	1	41	0.00000
+Mannheimia haemolytica	75985	S	14	1	15	0.00000
+Aggregatibacter actinomycetemcomitans	714	S	11	2	13	0.00000
+Acinetobacter pittii	48296	S	21	1	22	0.00000
+Acinetobacter baumannii	470	S	13	3	16	0.00000
+Aeromonas salmonicida	645	S	12	6	18	0.00000
+Methylomonas koyamae	702114	S	42	0	42	0.00000
+Gilliamella sp. ESL0441	2704654	S	15	0	15	0.00000
+Cupriavidus taiwanensis	164546	S	1003	21	1024	0.00012
+Cupriavidus oxalaticus	96344	S	11	0	11	0.00000
+Burkholderia gladioli	28095	S	27	7	34	0.00000
+Achromobacter sp. B7	2282475	S	19	5	24	0.00000
+Pararhodospirillum photometricum	1084	S	22	18	40	0.00000
+Chlamydia psittaci	83554	S	130	0	130	0.00001
+Campylobacter jejuni	197	S	13	3	16	0.00000
+Cryptococcus neoformans	5207	S	123697	1741	125438	0.01430
+Cryptococcus gattii	37769	S	310	43	353	0.00004
+Puccinia striiformis	27350	S	56	2	58	0.00001
+Saccharomyces cerevisiae	4932	S	119840	2059	121899	0.01390
+Saccharomyces paradoxus	27291	S	779	10	789	0.00009
+Saccharomyces kudriavzevii	114524	S	398	2	400	0.00005
+Saccharomyces mikatae	114525	S	340	1	341	0.00004
+Saccharomyces eubayanus	1080349	S	304	7	311	0.00004
+Kluyveromyces marxianus	4911	S	11	208	219	0.00002
+Zygotorulaspora mrakii	42260	S	81	0	81	0.00001
+Zygosaccharomyces rouxii	4956	S	41	0	41	0.00000
+Nakaseomyces glabratus	5478	S	15	0	15	0.00000
+Naumovozyma dairenensis	27289	S	12	0	12	0.00000
+Saccharomycodes ludwigii	36035	S	31	1	32	0.00000
+Brettanomyces bruxellensis	5007	S	16	2	18	0.00000
+[Candida] auris	498019	S	15	0	15	0.00000
+Yarrowia lipolytica	4952	S	14	0	14	0.00000
+Fusarium pseudograminearum	101028	S	22	0	22	0.00000
+Fusarium venenatum	56646	S	20	10	30	0.00000
+Fusarium keratoplasticum	1328300	S	15	0	15	0.00000
+Homo sapiens	9606	S	2400	71	2471	0.00028
+Toxoplasma gondii	5811	S	16	6	22	0.00000
+Plasmid pUB110	2655	S	15	0	15	0.00000
+Andhravirus andhra	2732591	S	19	0	19	0.00000
+Valbvirus ValB1MD2	2956629	S	10	70	80	0.00001

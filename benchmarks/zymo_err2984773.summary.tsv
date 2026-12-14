@@ -1,0 +1,11 @@
+rank	taxid	name	clade_reads	pct_total
+S	1351	Enterococcus faecalis	961301	10.94
+S	1613	Limosilactobacillus fermentum	877030	9.98
+S	1639	Listeria monocytogenes	825512	9.40
+S	287	Pseudomonas aeruginosa	307459	3.50
+S	28901	Salmonella enterica	279707	3.18
+S	1280	Staphylococcus aureus	181692	2.07
+S	562	Escherichia coli	79382	0.90
+S	29382	Staphylococcus cohnii	53534	0.61
+S	78331	Mycobacterium canettii	8550	0.10
+S	1423	Bacillus subtilis	6491	0.07
