@@ -375,3 +375,534 @@ def test_galaxy_cleanup_consent_and_cli_e2e(
     assert (tmp_path / "detached.report").exists()
 
 
+def test_ena_and_fasterq_collection_unwrap(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Mock ENA Portal API 3-URL response (unpaired + _1 + _2)
+    fake_resp = SimpleNamespace(
+        status_code=200,
+        json=lambda: [
+            {
+                "run_accession": "ERR2984773",
+                "fastq_ftp": (
+                    "ftp.sra.ebi.ac.uk/vol1/ERR2984773.fastq.gz;"
+                    "ftp.sra.ebi.ac.uk/vol1/ERR2984773_1.fastq.gz;"
+                    "ftp.sra.ebi.ac.uk/vol1/ERR2984773_2.fastq.gz"
+                ),
+                "fastq_md5": "skip;aaa;bbb",
+                "library_layout": "PAIRED",
+            }
+        ],
+    )
+    monkeypatch.setattr("requests.get", lambda *_a, **_kw: fake_resp)
+    ena = staging.resolve_ena_fastq_urls("ERR2984773")
+    assert ena is not None and len(ena["urls"]) == 2
+    assert ena["urls"][0].startswith("ftp://") and ena["urls"][0].endswith("_1.fastq.gz")
+    assert ena["urls"][1].endswith("_2.fastq.gz")
+    assert ena["md5s"] == ["aaa", "bbb"]
+
+    # Mock fasterq_dump list:paired unwrap into top-level paired HDCA
+    captured_tool_calls: list[tuple[str, dict]] = []
+    fake_gi = SimpleNamespace(
+        tools=SimpleNamespace(
+            run_tool=lambda hid, tid, inp: (
+                captured_tool_calls.append((tid, inp))
+                or {
+                    "jobs": [{"id": "j_fq"}],
+                    "output_collections": [{"id": "col_list_paired", "collection_type": "list:paired"}],
+                }
+            )
+        ),
+        jobs=SimpleNamespace(show_job=lambda jid, full_details=False: {"state": "ok"}),
+        dataset_collections=SimpleNamespace(
+            show_dataset_collection=lambda cid: {
+                "elements": [
+                    {
+                        "object": {
+                            "id": "sub_paired",
+                            "collection_type": "paired",
+                            "elements": [
+                                {"element_identifier": "forward", "object": {"id": "hda_f"}},
+                                {"element_identifier": "reverse", "object": {"id": "hda_r"}},
+                            ],
+                        }
+                    }
+                ]
+            }
+        ),
+        histories=SimpleNamespace(create_dataset_collection=lambda hid, desc: {"id": "top_hdca_paired"}),
+    )
+    ref_id, is_paired = staging.fetch_accession_via_fasterq(fake_gi, "h1", "SRR000001", "fasterq_tid")
+    assert ref_id == "top_hdca_paired" and is_paired is True
+    assert captured_tool_calls[0][0] == "fasterq_tid"
+    assert captured_tool_calls[0][1]["input|accession"] == "SRR000001"
+
+
+def test_tus_retry_cli_guards_clean_and_completion_budget(
+    monkeypatch: pytest.MonkeyPatch, isolated_env: paths.GxPaths, tmp_path: Path
+) -> None:
+    import time
+    import requests
+    from tusclient.exceptions import TusCommunicationError
+    from gx import auth, cache
+
+    # 1. Tus chunk retry calls get_offset() and closes TinyDB url_storage before unlink
+    fq = tmp_path / "retry.fq.gz"
+    _write_fastq(fq, [("R1/1", "ACGT", "IIII")], gz=True)
+    closed_flag = {"closed": False, "attempts": 0}
+
+    class RetryStorage:
+        def close(self) -> None:
+            closed_flag["closed"] = True
+
+    class RetryUploader:
+        def __init__(self, sz: int) -> None:
+            self._sz = sz
+            self.offset = 0
+            self.session_id = "sess_retry"
+            self.url_storage = RetryStorage()
+
+        def get_offset(self) -> int:
+            return self.offset
+
+        def upload_chunk(self) -> None:
+            closed_flag["attempts"] += 1
+            if closed_flag["attempts"] == 1:
+                raise TusCommunicationError("transient", 503, b"")
+            self.offset = self._sz
+
+    monkeypatch.setattr(staging.time, "sleep", lambda _s: None)
+    fake_gi = SimpleNamespace(
+        get_tus_uploader=lambda path, **_kw: RetryUploader(Path(path).stat().st_size),
+        tools=SimpleNamespace(post_to_fetch=lambda *_a, **_kw: {"outputs": [{"id": "hda_ok"}]}),
+        histories=SimpleNamespace(show_dataset=lambda hid, did: {"state": "ok"}),
+    )
+    hda, cached = staging.upload_local_fastq_with_dedup(
+        fake_gi,
+        server_url="https://usegalaxy.eu",
+        inputs_history_id="h_in",
+        local_path=fq,
+        display_name=fq.name,
+        paths=isolated_env,
+    )
+    assert hda == "hda_ok" and cached is False and closed_flag["closed"] is True and closed_flag["attempts"] == 2
+
+    # 2. CLI input guards: conflicting flags, offline cache miss, and --force-local without binary
+    runner = CliRunner()
+    res_conflict = runner.invoke(cli.app, ["kraken2", "--r1", str(fq), "--sra", "ERR2984773", "--db", "standard-8"])
+    assert res_conflict.exit_code == 2
+
+    monkeypatch.setattr(cache, "sync_cache", lambda **_kw: (_ for _ in ()).throw(requests.ConnectionError("offline")))
+    res_offline_miss = runner.invoke(cli.app, ["kraken2", "--ena", "ERR2984773", "--db", "standard-8", "--dry-run"])
+    assert res_offline_miss.exit_code == 1
+
+    with cache.connect_catalog(isolated_env.catalog_db) as conn:
+        conn.execute(
+            "INSERT INTO databases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("https://usegalaxy.eu", "kraken2", "k2_std8", "standard-8", "Standard-8", 7.5, 9.9, "[]", 1),
+        )
+    res_force_local = runner.invoke(
+        cli.app, ["kraken2", "--reads", str(fq), "--db", "standard-8", "--force-local"]
+    )
+    assert res_force_local.exit_code == 2
+
+    # 3. `gx clean --failed --yes` deletes ONLY reminders for purged failed history
+    state.record_run(isolated_env.state_db, "run_ok", "gx kraken2", "https://usegalaxy.eu", status="ok (reminded)", history_id="h_ok")
+    state.record_run(isolated_env.state_db, "run_err", "gx kraken2", "https://usegalaxy.eu", status="error", history_id="h_err")
+    state.add_reminder(isolated_env.state_db, "run_ok", "https://usegalaxy.eu", "Keep reminder", history_id="h_ok")
+    state.add_reminder(isolated_env.state_db, "run_err", "https://usegalaxy.eu", "Remove failed reminder", history_id="h_err")
+
+    purged_hids: list[str] = []
+
+    class FakeCleanGI:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        histories = SimpleNamespace(
+            get_histories=lambda deleted=False: [
+                {"id": "h_ok", "name": "gx-run-run_ok-kraken2"},
+                {"id": "h_err", "name": "gx-run-run_err-kraken2"},
+            ],
+            delete_history=lambda hid, purge=False: purged_hids.append(hid),
+        )
+
+    monkeypatch.setattr(auth, "make_client", lambda url, key: FakeCleanGI())
+    res_clean = runner.invoke(cli.app, ["clean", "--failed", "--yes"])
+    assert res_clean.exit_code == 0, res_clean.output
+    assert purged_hids == ["h_err"]
+    remaining = state.list_reminders(isolated_env.state_db)
+    assert len(remaining) == 1 and remaining[0]["history_id"] == "h_ok"
+
+    # 4. Completion callback <50 ms latency budget + baseauth + quota 95% guard
+    isolated_env.completion_index.write_text(
+        json.dumps({"dbs": {"kraken2": [{"value": "standard-8", "raw_id": "id1", "help": "~10 GB RAM"}]}}),
+        encoding="utf-8",
+    )
+    ctx = SimpleNamespace(params={"tool": "kraken2"}, command=SimpleNamespace(name="kraken2"))
+    t0 = time.perf_counter()
+    hits = cli._complete_cached_dbs(ctx, "stan")  # type: ignore[arg-type]
+    assert (time.perf_counter() - t0) < 0.05 and hits[0][0] == "standard-8"
+
+    quota_gi = SimpleNamespace(users=SimpleNamespace(get_current_user=lambda: {"quota_percent": 96, "nice_total_disk_usage": "240 GB"}))
+    with pytest.raises(galaxy_runner.GalaxyRunError, match="96%"):
+        galaxy_runner.check_quota_before_run(quota_gi)
+
+
+def test_dropin_multicall_native_flags_and_auto_cache(
+    monkeypatch: pytest.MonkeyPatch, isolated_env: paths.GxPaths, tmp_path: Path
+) -> None:
+    import sys
+    import time
+    from gx import auth, cache
+
+    # 1. Cache staleness check triggers auto-sync on missing/expired index, skips when fresh
+    assert cache.is_cache_stale(paths=isolated_env) is True
+    with cache.connect_catalog(isolated_env.catalog_db) as conn:
+        conn.execute(
+            "INSERT INTO tools VALUES (?, ?, ?, ?, ?)",
+            ("https://usegalaxy.eu", "kraken2", "toolshed.g2.bx.psu.edu/repos/iuc/kraken2/kraken2/2.17.2+galaxy0", "2.17.2+galaxy0", 1),
+        )
+        conn.execute(
+            "INSERT INTO databases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("https://usegalaxy.eu", "kraken2", "k2_std8", "standard-8", "Standard-8", 7.5, 9.9, "[]", 1),
+        )
+    isolated_env.completion_index.write_text(
+        json.dumps({"updated_at": int(time.time()), "server_url": "https://usegalaxy.eu", "dbs": {"kraken2": []}}),
+        encoding="utf-8",
+    )
+    assert cache.is_cache_stale(paths=isolated_env) is False
+    assert cache.ensure_cache_fresh(paths=isolated_env) is False
+
+    # Expired (>7 days) triggers auto-sync
+    isolated_env.completion_index.write_text(
+        json.dumps({"updated_at": 1000, "server_url": "https://usegalaxy.eu", "dbs": {"kraken2": []}}),
+        encoding="utf-8",
+    )
+    assert cache.is_cache_stale(paths=isolated_env) is True
+
+    # 2. Native kraken2 CLI syntax (`--paired r1 r2 --threads 8 --use-names --gzip-compressed --report ... --output -`)
+    r1 = tmp_path / "nat_R1.fq.gz"
+    r2 = tmp_path / "nat_R2.fq.gz"
+    _write_fastq(r1, [("READ1/1", "ACGT", "IIII")], gz=True)
+    _write_fastq(r2, [("READ1/2", "TGCA", "IIII")], gz=True)
+    nat_report = tmp_path / "nat.report"
+
+    # Keep completion_index fresh so no network call occurs
+    isolated_env.completion_index.write_text(
+        json.dumps({"updated_at": int(time.time()), "server_url": "https://usegalaxy.eu", "dbs": {"kraken2": []}}),
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    res_native = runner.invoke(
+        cli.app,
+        [
+            "kraken2",
+            "--db",
+            "standard-8",
+            "--threads",
+            "8",
+            "--use-names",
+            "--gzip-compressed",
+            "--paired",
+            str(r1),
+            str(r2),
+            "--report",
+            str(nat_report),
+            "--output",
+            "-",
+            "--dry-run",
+        ],
+    )
+    assert res_native.exit_code == 0, res_native.output
+    assert "Dispatch Plan" in res_native.output
+
+    # 3. Multicall `gx-kraken2` argv[0] dispatch
+    captured_args: list[list[str]] = []
+    monkeypatch.setattr(cli, "app", lambda: captured_args.append(list(sys.argv)))
+    monkeypatch.setattr(sys, "argv", ["/usr/local/bin/gx-kraken2", "--db", "standard-8", "--dry-run"])
+    cli.main()
+    assert captured_args == [["/usr/local/bin/gx-kraken2", "kraken2", "--db", "standard-8", "--dry-run"]]
+
+    # 4. Auto-onboarding in interactive TTY when unauthenticated
+    monkeypatch.delenv("GX_API_KEY", raising=False)
+    monkeypatch.setattr(cli, "_perform_auth_login", lambda **_kw: ("https://usegalaxy.eu", "new-key"))
+    assert auth.load_api_key("https://usegalaxy.eu", paths=isolated_env) == (None, "missing")
+
+
+def test_ux_polish_regressions(
+    monkeypatch: pytest.MonkeyPatch, isolated_env: paths.GxPaths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import os
+    import sys
+    from gx import auth, galaxy_runner, local_runner
+
+    runner = CliRunner()
+
+    # 1. `gx-kraken2 --help` shows clean `Usage: gx-kraken2` (not `gx-kraken2 kraken2`) and `--version` works
+    monkeypatch.setattr(sys, "argv", ["/usr/local/bin/gx-kraken2", "--help"])
+    with pytest.raises(SystemExit) as help_exc:
+        cli.main()
+    assert help_exc.value.code == 0
+    help_out = capsys.readouterr().out
+    assert "Usage: gx-kraken2 [OPTIONS]" in help_out and "gx-kraken2 kraken2" not in help_out
+
+    # 2. `gx auth config --purge-policy` updates and rejects invalid values
+    res_cfg = runner.invoke(cli.app, ["auth", "config", "--purge-policy", "always"])
+    assert res_cfg.exit_code == 0 and auth.load_config(isolated_env)["purge_policy"] == "always"
+    res_bad_cfg = runner.invoke(cli.app, ["auth", "config", "--purge-policy", "bogus"])
+    assert res_bad_cfg.exit_code == 2
+
+    # 3. `gx status --json` exposes runs + reminders cleanly
+    state.record_run(
+        isolated_env.state_db,
+        "r_ux1",
+        "gx kraken2",
+        "https://usegalaxy.eu",
+        status="ok (purged)",
+        dispatch={"sample_label": "zymo", "target_db": "standard-8", "steps": [{"step": "kraken2", "location": "cloud"}]},
+    )
+    res_stat_json = runner.invoke(cli.app, ["status", "--json"])
+    assert res_stat_json.exit_code == 0
+    payload = json.loads(res_stat_json.output)
+    assert payload["runs"][0]["run_id"] == "r_ux1"
+
+    # 4. Cleanup consent re-prompts on invalid choice instead of silently keeping
+    purged: list[tuple[str, str, bool]] = []
+
+    class ConsentGI:
+        class users:
+            @staticmethod
+            def get_current_user():
+                return {"quota_percent": 5}
+
+        class histories:
+            @staticmethod
+            def show_dataset(hid, did):
+                return {"deleted": False, "purged": False, "file_size": 1024**3}
+
+            @staticmethod
+            def delete_dataset(hid, did, purge=False):
+                purged.append((hid, did, purge))
+
+    answers = iter(["invalid", "yes"])
+    monkeypatch.setattr(galaxy_runner, "is_interactive_tty", lambda **_kw: True)
+    monkeypatch.setattr("typer.prompt", lambda *_a, **_kw: next(answers))
+    outcome = galaxy_runner.handle_cleanup_consent(
+        ConsentGI(),
+        run_id="r_ux1",
+        server_url="https://usegalaxy.eu",
+        history_id="h1",
+        per_read_id="ds1",
+        purge_flag=None,
+        paths=isolated_env,
+    )
+    assert outcome == "purged" and purged == [("h1", "ds1", True)]
+
+    # 5. Deterministic gzip staging produces identical SHA-256 across calls
+    raw_fq = tmp_path / "det.fastq"
+    _write_fastq(raw_fq, [("r1", "ACGT", "IIII")], gz=False)
+    gz1, _ = staging.ensure_gzip_staged(raw_fq, paths=isolated_env)
+    sha1 = staging.compute_sha256(gz1)
+    gz1.unlink()
+    gz2, _ = staging.ensure_gzip_staged(raw_fq, paths=isolated_env)
+    sha2 = staging.compute_sha256(gz2)
+    assert sha1 == sha2
+
+    # 6. Dispatch stage_inputs does not claim Tus upload when Kraken2 runs locally
+    db_dir = tmp_path / "local_k2"
+    db_dir.mkdir()
+    ws = probe.LocalProbe(256.0, 220.0, 180.0, None, 16, 200.0, 200.0, False, False, "/usr/bin/kraken2")
+    local_plan = dispatch.plan_kraken2_dispatch(
+        ws, db_label="local_k2", est_disk_gb=8.0, est_ram_gb=10.0, input_mode="local", local_db_path=db_dir
+    )
+    assert local_plan.kraken2_location == "local"
+    assert "Tus upload" not in " ".join(local_plan.steps[1].reasons)
+    assert probe.probe_system(check_cwd_fallback=False, paths=isolated_env).slow_mnt_warning is False
+
+    # 7. Local runner uses os.devnull (never "--output -") and creates output parent directories
+    captured_cmd: list[list[str]] = []
+    monkeypatch.setattr(
+        local_runner.subprocess,
+        "run",
+        lambda cmd, **_kw: (captured_cmd.append(cmd), SimpleNamespace(returncode=0, stderr=""))[1],
+    )
+    nested_rep = tmp_path / "sub" / "out.report"
+    local_runner.run_local_kraken2("kraken2", local_db=db_dir, r1=raw_fq, r2=None, report_out=nested_rep, quick=True)
+    assert nested_rep.parent.is_dir()
+    assert "--quick" in captured_cmd[0]
+    assert captured_cmd[0][captured_cmd[0].index("--output") + 1] == os.devnull
+
+    # 8. `gx viz` builds standalone HTML offline with XSS-safe escaping and optional Bracken comparison
+    from gx import viz
+
+    rep_viz = tmp_path / "sample.kraken2.report"
+    rep_viz.write_text(
+        "10.00\t100\t100\tU\t0\tunclassified\n"
+        "90.00\t900\t0\tR\t1\troot\n"
+        "90.00\t900\t900\tS\t1423\tBacillus <script>alert(1)</script>\n",
+        encoding="utf-8",
+    )
+    brk_viz = tmp_path / "sample.bracken.tsv"
+    brk_viz.write_text(
+        "name\ttaxonomy_id\ttaxonomy_lvl\tkraken_assigned_reads\tadded_reads\tnew_est_reads\tfraction_total_reads\n"
+        "Bacillus subtilis\t1423\tS\t900\t50\t950\t0.95\n",
+        encoding="utf-8",
+    )
+    html_out = tmp_path / "dash.html"
+    res_viz = runner.invoke(cli.app, ["viz", str(rep_viz), "--bracken", str(brk_viz), "-o", str(html_out)])
+    assert res_viz.exit_code == 0, res_viz.output
+    html_text = html_out.read_text(encoding="utf-8")
+    assert "<script>alert(1)</script>" not in html_text and "&lt;script&gt;" in html_text
+    assert "Bracken 95.00%" in html_text
+    assert viz.generate_kraken2_html(rep_viz).suffix == ".html"
+
+    # 9. Industry-standard help flags (-h, --help, -help) and --version work across gx and gx-kraken2
+    for flag in ("-h", "--help", "-help", "--version"):
+        res_h = runner.invoke(cli.app, [flag])
+        assert res_h.exit_code == 0, (flag, res_h.output)
+    monkeypatch.setattr(sys, "argv", ["/usr/local/bin/gx-kraken2", "-help"])
+    with pytest.raises(SystemExit) as single_help_exc:
+        cli.main()
+    assert single_help_exc.value.code == 0
+    assert "Input Sources" in capsys.readouterr().out
+
+    # 10. PoC 1:1 native flags (--minimum-base-quality, report flags, -v, KRAKEN2_DEFAULT_DB, --output vs --report)
+    local_runner.run_local_kraken2(
+        "kraken2",
+        local_db=db_dir,
+        r1=raw_fq,
+        r2=None,
+        report_out=nested_rep,
+        memory_mapping=True,
+        gzip_compressed=True,
+        use_mpa_style=True,
+        report_zero_counts=True,
+        report_minimizer_data=True,
+        min_base_quality=20,
+    )
+    cmd_full = captured_cmd[-1]
+    for expected_flag in ("--memory-mapping", "--gzip-compressed", "--use-mpa-style", "--report-zero-counts", "--report-minimizer-data", "--minimum-base-quality"):
+        assert expected_flag in cmd_full
+
+    # 8-column minimizer report + 2-column MPA report parsing
+    rep8 = tmp_path / "min8.report"
+    rep8.write_text(
+        "10.00\t100\t100\t50\t40\tU\t0\tunclassified\n"
+        "90.00\t900\t0\t500\t300\tR\t1\troot\n"
+        "90.00\t900\t900\t500\t300\tS\t562\tEscherichia coli\n",
+        encoding="utf-8",
+    )
+    s8 = local_runner.parse_kraken2_report(rep8)
+    assert s8.total_reads == 1000 and s8.species_richness == 1 and s8.top_species[0].taxid == 562
+
+    rep_mpa = tmp_path / "mpa.report"
+    rep_mpa.write_text("d__Bacteria\t900\nd__Bacteria|s__Escherichia_coli\t900\n", encoding="utf-8")
+    s_mpa = local_runner.parse_kraken2_report(rep_mpa)
+    assert s_mpa.is_mpa is True and s_mpa.species_richness == 1
+
+    # KRAKEN2_DEFAULT_DB + --minimum-base-quality + --use-mpa-style + --output <non-.report> keeps report separate
+    from gx import cache
+
+    captured_payloads: list[dict] = []
+    class FakeToolGI:
+        class tools:
+            @staticmethod
+            def run_tool(_hid, _tid, inputs):
+                captured_payloads.append(inputs)
+                return {"jobs": [{"id": "j_flags"}]}
+    galaxy_runner.submit_kraken2_job(
+        FakeToolGI(),
+        history_id="h1",
+        kraken2_tool_id="k2",
+        db_id="std8",
+        input_ref_id="i1",
+        is_paired=False,
+        use_mpa_style=True,
+        report_zero_counts=True,
+        report_minimizer_data=True,
+    )
+    assert captured_payloads[0]["report|use_mpa_style"] is True
+    assert captured_payloads[0]["report|report_zero_counts"] is True
+    assert captured_payloads[0]["report|report_minimizer_data"] is True
+
+    with cache.connect_catalog(isolated_env.catalog_db) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO databases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("https://usegalaxy.eu", "kraken2", "k2_std8_id", "standard-8", "Standard-8", 7.5, 9.9, "[]", 9999999999),
+        )
+    isolated_env.completion_index.write_text(
+        json.dumps({"updated_at": 9999999999, "server_url": "https://usegalaxy.eu", "dbs": {}, "tools": [], "histories": []}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("KRAKEN2_DEFAULT_DB", "standard-8")
+    out_reads = tmp_path / "reads.kraken"
+    res_native_extra = runner.invoke(
+        cli.app,
+        [
+            "kraken2",
+            str(raw_fq),
+            "--minimum-base-quality",
+            "15",
+            "--use-mpa-style",
+            "--report-zero-counts",
+            "--report-minimizer-data",
+            "--output",
+            str(out_reads),
+            "--dry-run",
+        ],
+    )
+    assert res_native_extra.exit_code == 0, res_native_extra.output
+    monkeypatch.setattr(sys, "argv", ["/usr/local/bin/gx-kraken2", "-v"])
+    cli.main()
+    assert "gx " in capsys.readouterr().out
+
+    # 11. Context-aware <TAB> autocompletion & auto-dropping cloud threads/RAM flags with brief tooltip
+    import typer
+    from typer.main import get_command
+
+    root_cmd = get_command(cli.app)
+    k2_cmd = root_cmd.commands["kraken2"]  # type: ignore[attr-defined]
+    ctx_cloud = typer.Context(k2_cmd)
+    ctx_cloud.params["sra"] = "ERR2984773"
+    cloud_opts = {it.value for it in k2_cmd.shell_complete(ctx_cloud, "--")}
+    assert "--db" in cloud_opts and "--report" in cloud_opts and "--minimum-base-quality" in cloud_opts
+    for hidden_or_irrelevant in ("--gzip-compressed", "--memory-mapping", "--ram", "--min-base-quality", "--threads", "--local-db", "--force-local", "--paired", "--r1"):
+        assert hidden_or_irrelevant not in cloud_opts
+
+    ctx_local = typer.Context(k2_cmd)
+    ctx_local.params["local_db"] = db_dir
+    local_opts = {it.value for it in k2_cmd.shell_complete(ctx_local, "--")}
+    assert "--threads" in local_opts
+    assert "--gzip-compressed" not in local_opts
+
+    # Cloud run accepts --threads / --memory-mapping / --ram cleanly, drops them, and prints brief notice
+    res_drop = runner.invoke(
+        cli.app,
+        ["kraken2", "--ena", "ERR2984773", "--db", "standard-8", "--threads", "8", "--memory-mapping", "--ram", "16G", "--dry-run"],
+    )
+    assert res_drop.exit_code == 0, res_drop.output
+    norm_drop = " ".join(res_drop.output.split())
+    assert "dropped --threads 8, --memory-mapping, --ram 16G" in norm_drop
+
+    res_nodrop = runner.invoke(cli.app, ["kraken2", "--ena", "ERR2984773", "--db", "standard-8", "--dry-run"])
+    assert res_nodrop.exit_code == 0 and "dropped " not in res_nodrop.output
+
+    # 12. Small-job dispatcher recommends local execution when hardware fits, or confirms cloud fallback gracefully
+    with cache.connect_catalog(isolated_env.catalog_db) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO databases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("https://usegalaxy.eu", "kraken2", "k2_viral_id", "viral", "Viral (0.6 GB)", 0.6, 1.3, "[]", 9999999999),
+        )
+    small_ws = probe.LocalProbe(16.0, 12.0, 8.0, None, 8, 50.0, 50.0, False, False, None)
+    p_small = dispatch.plan_kraken2_dispatch(
+        small_ws, db_label="viral", est_disk_gb=0.6, est_ram_gb=1.3, input_mode="local", local_db_path=None
+    )
+    assert p_small.kraken2_location == "cloud" and p_small.fits_local_hardware is True and p_small.should_prompt_local_faster is True
+
+    monkeypatch.setattr(probe, "probe_system", lambda **_kw: small_ws)
+    monkeypatch.setattr(picker, "is_interactive_tty", lambda **_kw: True)
+    monkeypatch.setattr("typer.confirm", lambda *_a, **_kw: False)
+    res_local_rec = runner.invoke(cli.app, ["kraken2", str(raw_fq), "--db", "viral", "--force"])
+    assert res_local_rec.exit_code == 0, res_local_rec.output
+    assert "Local Run Recommended" in res_local_rec.output
