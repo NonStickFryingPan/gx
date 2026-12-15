@@ -32,7 +32,7 @@ Ground truth: *Nicholls et al. (2019), GigaScience* (`8` bacteria at `12%` DNA e
 
 When a small dataset and reference index fit within the user's usable local RAM, remote execution adds Galaxy scheduler queue overhead with no compute benefit. `gx` checks local RAM, Linux cgroup limits, disk space, and local binary/DB availability in under 10 ms before executing: if the local tool and database fit, it runs locally automatically; if RAM fits but the local tool or database is not installed, `gx` notifies the user that local execution would be faster and asks whether to proceed to Galaxy cloud anyway.
 
-Next benchmark phase (Month 3) focuses exclusively on heavy metagenomic workloads where cloud offload provides clear speedups or prevents OOM crashes (`MetaPhlAn 4` `47.0 GB` index, `Hostile` `3.9 GB` depletion, `MEGAHIT` assembly, and `ERR2935805` / `SRR12324253`).
+Next benchmark phase (Month 3) focuses exclusively on heavy metagenomic workloads where cloud offload provides clear speedups or prevents OOM crashes (`MetaPhlAn 4` `47.0 GB` index, `MEGAHIT` assembly, and `ERR2935805` / `SRR12324253`).
 
 ---
 
@@ -40,7 +40,7 @@ Next benchmark phase (Month 3) focuses exclusively on heavy metagenomic workload
 
 | Component Measured | Measured Performance | Source |
 | :--- | :--- | :--- |
-| **CLI Lazy Import (`import gx.cli`)** | **`30.9 ms`**, `0` eager `bioblend`/`rich`/`psutil` imports | Direct Python import benchmark |
+| **CLI Lazy Import (`import gx.cli`)** | **`41.1 ms`**, `0` eager `bioblend`/`rich`/`psutil` imports | Direct Python import benchmark |
 | **FASTQ Pre-Flight (`preflight_fastq`)** | **`7.07 ms`**, **`344.5 KB`** peak traced RAM on ~44.8 MB raw FASTQ | `tests` / local benchmark probe |
 | **Report Parser (`parse_kraken2_report`)** | **`27.55 ms`**, **`1,094.2 KB`** peak traced RAM (`4,438` lines) | [`src/gx/local_runner.py`](../src/gx/local_runner.py) |
 | **Dry-Run Peak Process RSS (`pluspf --bracken`)** | **`47.1 MB`** (`48,276 KB`) in `0.25 s` | `/usr/bin/time` |
