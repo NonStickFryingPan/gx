@@ -28,15 +28,43 @@ Ground truth: *Nicholls et al. (2019), GigaScience* (`8` bacteria at `12%` DNA e
 
 ---
 
-## 2. Smart Small-Workload Routing (Avoid Unnecessary Cloud Queues)
+## 2. NUST Islamabad Urban Wastewater (`SRR26839106`, `PRJNA1039823`, `45,620,957` Pairs, `6.72 GB` Compressed)
 
-When a small dataset and reference index fit within the user's usable local RAM, remote execution adds Galaxy scheduler queue overhead with no compute benefit. `gx` checks local RAM, Linux cgroup limits, disk space, and local binary/DB availability in under 10 ms before executing: if the local tool and database fit, it runs locally automatically; if RAM fits but the local tool or database is not installed, `gx` notifies the user that local execution would be faster and asks whether to proceed to Galaxy cloud anyway.
+Real-world environmental surveillance run collected at an Islamabad wastewater treatment plant (`33.56 N 72.85 E`, public INSDC aggregate; `13.69 Gb` bases, `6.72 GB` compressed paired-end FASTQ).
 
-Next benchmark phase (Month 3) focuses exclusively on heavy metagenomic workloads where cloud offload provides clear speedups or prevents OOM crashes (`MetaPhlAn 4` `47.0 GB` index, `MEGAHIT` assembly, and `ERR2935805` / `SRR12324253`).
+| Metric | Local Workstation (`5.1 GB` usable) | **`gx-kraken2` (`pluspf + --bracken`)** |
+| :--- | :---: | :---: |
+| **DB Disk / Safe RAM Need** | `116.1 GB` / `218.4 GB` (`Exit 137` OOM) | **`116.1 GB` / `218.4 GB` remote** |
+| **Client Upload / DB Download** | Cannot fit index or RAM | **`0 MB` uploaded / `0 GB` DB** (`1.93 MB` reports down) |
+| **Wall Time / Client Max RSS** | Crashes | **`53m 48s`** / **`78.0 MB` (`79,884 KB`)** (`~2,800×` RAM offload) |
+| **Ingestion Resilience** | — | Auto-recovered ENA FTP MD5 mismatch via `fasterq_dump` fallback |
+| **Remote Storage Cleanup** | — | **`6.15 GB` purged** (`purge=True`) |
+| **Classification Rate** | — | **`38.69%`** (`17,651,680` pairs) · `61.31%` unclassified environmental taxa |
+| **Alpha Diversity** | — | **Richness `S = 12,051` species · `Shannon H' = 6.586` · `Simpson 1-D = 0.986`** |
+
+- **Bracken Priority-Pathogen & Indicator Rescue**: Chaining `Bracken` rescued species counts across conserved hospital/enteric genera that raw Kraken 2 collapses at family/genus LCAs:
+  - *Pseudomonas aeruginosa*: `46,172` raw $\rightarrow$ **`177,315`** Bracken (`1.01%`, **`3.8×`**)
+  - *Escherichia coli*: `8,246` raw $\rightarrow$ **`53,895`** Bracken (`0.31%`, **`6.5×`**)
+  - *Klebsiella pneumoniae*: `4,003` raw $\rightarrow$ **`31,297`** Bracken (`0.18%`, **`7.8×`**)
+  - *Acinetobacter baumannii*: `6,616` raw $\rightarrow$ **`30,194`** Bracken (`0.17%`, **`4.6×`**)
+  - *Salmonella enterica*: `1,685` raw $\rightarrow$ **`19,042`** Bracken (`0.11%`, **`11.3×`**)
+  - *Vibrio cholerae*: `772` raw $\rightarrow$ **`9,420`** Bracken (`0.05%`, **`12.2×`**)
+  - *Aliarcobacter cryaerophilus* (waterborne pathogen): `503,420` raw $\rightarrow$ **`558,531`** (`3.17%`)
+  - *Homo sapiens* trace host fraction: `163,874` raw $\rightarrow$ **`165,268`** (`0.94%` of classified / `0.36%` of total reads, confirming why pre-upload human-DNA risk checks belong in Months 3–5).
+- **Interactive Offline Dashboard**: [`docs/nust_wwtp_viz.html`](../docs/nust_wwtp_viz.html)
+- **Saved Outputs**: [`nust_wwtp_srr26839106_pluspf.report`](nust_wwtp_srr26839106_pluspf.report), [`nust_wwtp_srr26839106_pluspf.bracken.tsv`](nust_wwtp_srr26839106_pluspf.bracken.tsv), [`nust_wwtp_srr26839106_pluspf.summary.tsv`](nust_wwtp_srr26839106_pluspf.summary.tsv)
 
 ---
 
-## 3. Client Performance & Pre-Flight Telemetry
+## 3. Smart Small-Workload Routing (Avoid Unnecessary Cloud Queues)
+
+When a small dataset and reference index fit within the user's usable local RAM, remote execution adds Galaxy scheduler queue overhead with no compute benefit. `gx` checks local RAM, Linux cgroup limits, disk space, and local binary/DB availability in under 10 ms before executing: if the local tool and database fit, it runs locally automatically; if RAM fits but the local tool or database is not installed, `gx` notifies the user that local execution would be faster and asks whether to proceed to Galaxy cloud anyway.
+
+Next benchmark phase (Months 3–4) adds cloud *de novo* assembly and AMR contig recovery (`MEGAHIT` + `AMRFinderPlus` / `ABRicate` on `SRR26839106` and `ERR8977356`) plus heavy metagenomic crossover tests (`MetaPhlAn 4` `47.0 GB` index, `ERR2935805`, `SRR12324253`, and `ERR4678662` OOM stress tests) where uncultured environmental taxa (`61.31%` unclassified in `SRR26839106`) require contig assembly rather than read-level k-mers alone.
+
+---
+
+## 4. Client Performance & Pre-Flight Telemetry
 
 | Component Measured | Measured Performance | Source |
 | :--- | :--- | :--- |
@@ -44,11 +72,12 @@ Next benchmark phase (Month 3) focuses exclusively on heavy metagenomic workload
 | **FASTQ Pre-Flight (`preflight_fastq`)** | **`7.07 ms`**, **`344.5 KB`** peak traced RAM on ~44.8 MB raw FASTQ | `tests` / local benchmark probe |
 | **Report Parser (`parse_kraken2_report`)** | **`27.55 ms`**, **`1,094.2 KB`** peak traced RAM (`4,438` lines) | [`src/gx/local_runner.py`](../src/gx/local_runner.py) |
 | **Dry-Run Peak Process RSS (`pluspf --bracken`)** | **`47.1 MB`** (`48,276 KB`) in `0.25 s` | `/usr/bin/time` |
-| **Full Live Cloud Run Peak RSS (`34m 26s`)** | **`72.5 MB`** (`74,280 KB`) (`>1,500×` offload vs `116 GB` DB) | `/usr/bin/time` |
+| **Live Cloud Run Peak RSS (`ERR2984773`, `34m 26s`)** | **`72.5 MB`** (`74,280 KB`) (`>1,500×` offload vs `116 GB` DB) | `/usr/bin/time` |
+| **Live Cloud Run Peak RSS (`SRR26839106`, `53m 48s`)** | **`78.0 MB`** (`79,884 KB`) (`~2,800×` offload vs `218 GB` safe RAM) | `/usr/bin/time` |
 
 ---
 
-## 4. Campus Bandwidth Multiplier (40-Student SINES Lab)
+## 5. Campus Bandwidth Multiplier (40-Student SINES Lab)
 
 Running `ERR2984773` (`1.96 GB`) + `PlusPF` (`2026-10`: `89.7 GB` tar / `116.1 GB` unpacked) + `Bracken` across **40 student laptops (`8–16 GB` RAM)**:
 - **Naive Local Setup**: `40 × 91.66 GB` = **`3,666.4 GB` (`3.67 TB`)** WAN traffic $\rightarrow$ **`0%` completion** (`Exit 137` OOM).
