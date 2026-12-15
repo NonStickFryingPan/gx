@@ -42,7 +42,8 @@ Real-world environmental surveillance run collected at an Islamabad wastewater t
 | **Classification Rate** | — | **`38.69%`** (`17,651,680` pairs) · `61.31%` unclassified environmental taxa |
 | **Alpha Diversity** | — | **Richness `S = 12,051` species · `Shannon H' = 6.586` · `Simpson 1-D = 0.986`** |
 
-- **Bracken Priority-Pathogen & Indicator Rescue**: Chaining `Bracken` rescued species counts across conserved hospital/enteric genera that raw Kraken 2 collapses at family/genus LCAs:
+- **Urban Treatment-Plant Ecology & Multi-Kingdom Signal**: Taxonomic splits confirm authentic urban wastewater rather than background noise—`Pseudomonadota` (`22.78%`, `10.39M`), `Bacteroidota` (`4.62%`), `Bacillota` (`3.17%`), `Actinomycetota` (`2.22%`), and `Campylobacterota` (`1.85%`), dominated by activated-sludge floc/denitrifying genera (*Acidovorax* `3.65%`, *Aquaspirillum* `1.50%`, *Thauera* `1.36%`, *Diaphorobacter* `0.94%`, *Dechloromonas* `0.48%`) alongside fecal indicators (*Segatella* `1.14%`, *Streptococcus* `0.91%`, *Bacteroides* `0.44%`, and `5,674` reads of `Crassvirales` incl. *Carjivirus communis* `103`). Multi-kingdom `PlusPF` scope also captured `68,837` archaeal reads (`0.15%`, mostly `Euryarchaeota` `65,338` methanogens), `17,606` viral reads (`0.04%`), `14,500` fungal reads (`0.03%`), and `163,874` raw (`165,268` Bracken) *Homo sapiens* reads (`0.36%` total).
+- **Bracken Priority-Pathogen & Indicator Rescue**: Chaining `Bracken` resolved genus-level stalls (e.g., *Pseudomonas* genus `1,044,287` / `2.29%` vs. species *P. aeruginosa* `46,172` raw) alongside additional waterborne/clinical pathogens (*Aeromonas* `86,012` genus, *Clostridioides difficile* `3,138` raw, *Legionella pneumophila* `514` raw):
   - *Pseudomonas aeruginosa*: `46,172` raw $\rightarrow$ **`177,315`** Bracken (`1.01%`, **`3.8×`**)
   - *Escherichia coli*: `8,246` raw $\rightarrow$ **`53,895`** Bracken (`0.31%`, **`6.5×`**)
   - *Klebsiella pneumoniae*: `4,003` raw $\rightarrow$ **`31,297`** Bracken (`0.18%`, **`7.8×`**)
@@ -50,7 +51,8 @@ Real-world environmental surveillance run collected at an Islamabad wastewater t
   - *Salmonella enterica*: `1,685` raw $\rightarrow$ **`19,042`** Bracken (`0.11%`, **`11.3×`**)
   - *Vibrio cholerae*: `772` raw $\rightarrow$ **`9,420`** Bracken (`0.05%`, **`12.2×`**)
   - *Aliarcobacter cryaerophilus* (waterborne pathogen): `503,420` raw $\rightarrow$ **`558,531`** (`3.17%`)
-  - *Homo sapiens* trace host fraction: `163,874` raw $\rightarrow$ **`165,268`** (`0.94%` of classified / `0.36%` of total reads, confirming why pre-upload human-DNA risk checks belong in Months 3–5).
+  - *Homo sapiens* trace host fraction: `163,874` raw $\rightarrow$ **`165,268`** (`0.94%` of classified / `0.36%` of total reads, backing Month 3–5 `--confirm-non-sensitive` and candidate local `Hostile` checks).
+- **Scientific Justification for Month 4 Assembly**: Leaving `61.31%` (`27.97M` pairs) unclassified in RefSeq `PlusPF` triggered `gx`'s built-in `>50% unclassified` diagnostic warning—showing why uncultured environmental taxa and plasmid/AMR-contig linkage need `core_nt` (`316.2 GB`) plus cloud `MEGAHIT` assembly and `AMRFinderPlus` / `ABRicate` recovery.
 - **Interactive Offline Dashboard**: [`docs/nust_wwtp_viz.html`](../docs/nust_wwtp_viz.html)
 - **Saved Outputs**: [`nust_wwtp_srr26839106_pluspf.report`](nust_wwtp_srr26839106_pluspf.report), [`nust_wwtp_srr26839106_pluspf.bracken.tsv`](nust_wwtp_srr26839106_pluspf.bracken.tsv), [`nust_wwtp_srr26839106_pluspf.summary.tsv`](nust_wwtp_srr26839106_pluspf.summary.tsv)
 
