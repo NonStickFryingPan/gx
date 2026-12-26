@@ -2156,6 +2156,690 @@ def clean(
         raise typer.Exit(code=1)
 
 
+def _resolve_pipeline_dbs(
+    *,
+    server_url: str,
+    steps: tuple[str, ...],
+    kraken2_db: str | None = None,
+    metaphlan_db: str | None = None,
+    humann_nuc_db: str | None = None,
+    humann_prot_db: str | None = None,
+    paths: object,
+) -> tuple[dict[str, str], dict[str, float | None], dict[str, float | None]]:
+    """Resolve required CVMFS DB IDs and footprints per step on server_url."""
+    from gx.cache import list_cached_databases, resolve_db_identifier
+
+    db_ids: dict[str, str] = {}
+    disks: dict[str, float | None] = {}
+    rams: dict[str, float | None] = {}
+
+    def _pick_first_non_demo(tool_name: str, explicit: str | None) -> dict | None:
+        if explicit:
+            return resolve_db_identifier(explicit, tool_name, server=server_url, paths=paths)  # type: ignore[arg-type]
+        rows = list_cached_databases(tool_name, server=server_url, paths=paths)  # type: ignore[arg-type]
+        non_demo = [r for r in rows if "demo" not in (r.get("alias") or "").lower() and "toy" not in (r.get("alias") or "").lower()]
+        return non_demo[0] if non_demo else (rows[0] if rows else None)
+
+    if any(s in steps for s in ("kraken2", "bracken", "contig_kraken2")):
+        entry = _pick_first_non_demo("kraken2", kraken2_db or "pluspf")
+        if entry is None:
+            entry = _pick_first_non_demo("kraken2", None)
+        if entry:
+            db_ids["kraken2"] = str(entry["db_id"])
+            disks["kraken2"] = entry.get("est_disk_gb")
+            rams["kraken2"] = entry.get("est_ram_gb")
+            if "bracken" in steps and entry.get("bracken_matches"):
+                db_ids["bracken"] = str(entry["bracken_matches"][0]["id"])
+    if any(s in steps for s in ("metaphlan", "humann")):
+        entry = _pick_first_non_demo("metaphlan", metaphlan_db or "mpa-vjun23")
+        if entry is None:
+            entry = _pick_first_non_demo("metaphlan", None)
+        if entry:
+            db_ids["metaphlan"] = str(entry["db_id"])
+            disks["metaphlan"] = entry.get("est_disk_gb")
+            rams["metaphlan"] = entry.get("est_ram_gb")
+    if "humann" in steps:
+        nuc = _pick_first_non_demo("humann", humann_nuc_db or "chocophlan-full")
+        prot = _pick_first_non_demo("humann_protein", humann_prot_db or "uniref90")
+        if nuc:
+            db_ids["humann"] = str(nuc["db_id"])
+            disks["humann"] = nuc.get("est_disk_gb")
+            rams["humann"] = nuc.get("est_ram_gb")
+        if prot:
+            db_ids["humann_protein"] = str(prot["db_id"])
+    if "amrfinderplus" in steps:
+        entry = _pick_first_non_demo("amrfinderplus", None)
+        if entry:
+            db_ids["amrfinderplus"] = str(entry["db_id"])
+            disks["amrfinderplus"] = entry.get("est_disk_gb")
+            rams["amrfinderplus"] = entry.get("est_ram_gb")
+    if "plasmidfinder" in steps:
+        entry = _pick_first_non_demo("plasmidfinder", None)
+        if entry:
+            db_ids["plasmidfinder"] = str(entry["db_id"])
+    if "checkm2" in steps:
+        entry = _pick_first_non_demo("checkm2", None)
+        db_ids["checkm2"] = str(entry["db_id"]) if entry else "1.0.2"
+        disks["checkm2"] = entry.get("est_disk_gb") if entry else 8.0
+        rams["checkm2"] = entry.get("est_ram_gb") if entry else 12.0
+    return db_ids, disks, rams
+
+
+def _run_galaxy_dag(
+    *,
+    command_name: str,
+    steps: tuple[str, ...],
+    r1: Path | None = None,
+    r2: Path | None = None,
+    reads: Path | None = None,
+    sra: str | None = None,
+    gx_id: str | None = None,
+    contigs: Path | None = None,
+    contigs_gx_id: str | None = None,
+    out_dir: Path | None = None,
+    kraken2_db: str | None = None,
+    metaphlan_db: str | None = None,
+    humann_nuc_db: str | None = None,
+    humann_prot_db: str | None = None,
+    abricate_db: str = "ncbi",
+    download_contigs: bool = False,
+    export_rocrate: bool = False,
+    resume_run_id: str | None = None,
+    params: dict | None = None,
+    server: str | None = None,
+    auto_failover: bool = True,
+    confirm_non_sensitive: bool = False,
+    ignore_quota_warn: bool = False,
+    dry_run: bool = False,
+    no_interactive: bool = False,
+) -> None:
+    """Shared staging, dispatch, checkpoint/resume, manifest, and RO-Crate runner for pipeline tools."""
+    import requests
+    from bioblend import ConnectionError as BioBlendConnectionError
+    from rich.console import Console
+    from rich.table import Table
+
+    from gx import state
+    from gx.auth import (
+        AuthError,
+        FAILOVER_SERVERS,
+        get_auth_status,
+        load_api_key,
+        load_config,
+        make_client,
+        normalize_server_url,
+        probe_server_health,
+        retry_galaxy_call,
+    )
+    from gx.cache import ensure_cache_fresh, get_tool_id, sync_cache
+    from gx.galaxy_runner import (
+        GalaxyRunError,
+        check_quota_before_run,
+        create_run_history,
+        get_or_create_inputs_history,
+    )
+    from gx.paths import get_paths
+    from gx.picker import is_interactive_tty
+    from gx.pipeline import STEP_TOOL_MAP, build_rocrate_zip, execute_galaxy_pipeline, plan_pipeline_steps
+    from gx.probe import probe_system
+    from gx.staging import (
+        StagingError,
+        ensure_gzip_staged,
+        fetch_accession_via_fasterq,
+        fetch_ena_urls_to_galaxy,
+        resolve_ena_fastq_urls,
+        upload_local_fastq_with_dedup,
+        validate_paired_fastqs,
+    )
+
+    console = Console()
+    err_console = Console(stderr=True)
+    paths = get_paths()
+    paths.ensure_dirs()
+    is_tty = is_interactive_tty(no_interactive=no_interactive)
+
+    resume_run = None
+    resume_state: dict | None = None
+    if resume_run_id:
+        resume_run = state.get_run(paths.state_db, resume_run_id)
+        if not resume_run or not resume_run.get("history_id"):
+            err_console.print(f"[red]Error:[/red] Cannot resume {resume_run_id!r}: run or Galaxy history not found.")
+            raise typer.Exit(code=1)
+        meta = json.loads(resume_run.get("dispatch_json") or "{}")
+        resume_state = meta.get("pipeline_state") or {}
+        steps = tuple(resume_state.get("steps") or steps)
+        server = resume_run.get("server_url") or server
+        sample_label = str(resume_state.get("sample_label") or resume_run_id)
+        out_dir = out_dir or Path(meta.get("output_dir") or f"gx_{sample_label}")
+        input_mode = "galaxy_id"
+        local_files: list[Path] = []
+        detected_seq_format = "fastq"
+    else:
+        sra = sra.strip() if sra else None
+        gx_id = gx_id.strip() if gx_id else None
+        contigs_gx_id = contigs_gx_id.strip() if contigs_gx_id else None
+        need_reads = any(s in steps for s in ("fastp", "kraken2", "metaphlan", "humann", "megahit", "bowtie2"))
+        need_contigs_only = not need_reads
+
+        if need_contigs_only:
+            if sum([bool(contigs), bool(contigs_gx_id)]) != 1:
+                err_console.print(f"[red]Error:[/red] {command_name} requires exactly one of --contigs or --gx-id.")
+                raise typer.Exit(code=2)
+            input_mode = "local" if contigs else "galaxy_id"
+            local_files = [contigs] if contigs else []
+            sample_label = (contigs.stem if contigs else str(contigs_gx_id))
+            detected_seq_format = "fasta"
+            if contigs:
+                try:
+                    pf_c, _ = validate_paired_fastqs(contigs, None)
+                    detected_seq_format = pf_c.seq_format
+                    console.print(f"[green]Pre-flight OK[/green]: {pf_c.read_count_sampled} {pf_c.seq_format.upper()} contigs sampled ({pf_c.compression})")
+                except StagingError as exc:
+                    err_console.print(f"[red]Pre-flight failed:[/red] {exc}")
+                    raise typer.Exit(code=1)
+        else:
+            input_groups = sum([bool(r1 or r2), bool(reads), bool(sra), bool(gx_id)])
+            if (r2 and not r1) or input_groups != 1:
+                err_console.print(f"[red]Error:[/red] {command_name} requires one input source: --r1/--r2, --reads, --ena/--sra, or --gx-id.")
+                raise typer.Exit(code=2)
+            input_mode = "local" if (r1 or reads) else ("ena_sra" if sra else "galaxy_id")
+            local_files = [p for p in (r1, r2, reads) if p is not None]
+            if sra:
+                sample_label = sra
+            elif gx_id:
+                sample_label = gx_id
+            else:
+                src_name = (r1 or reads).name  # type: ignore[union-attr]
+                sample_label = re.sub(r"(?:[._-]R?[12](?:_001)?)?\.(?:fastq|fq|fasta|fa|fna)(?:\.(?:gz|bz2))?$", "", src_name, flags=re.IGNORECASE)
+            detected_seq_format = "fastq"
+            if input_mode == "local":
+                try:
+                    pf1, pf2 = validate_paired_fastqs(r1 or reads, r2)  # type: ignore[arg-type]
+                    detected_seq_format = pf1.seq_format
+                    console.print(
+                        f"[green]Pre-flight OK[/green]: {pf1.read_count_sampled} {pf1.seq_format.upper()} records sampled "
+                        f"({pf1.compression}) | {pf1.modal_read_len} bp" + (" | Paired R1/R2 matched" if pf2 else "")
+                    )
+                except StagingError as exc:
+                    err_console.print(f"[red]Pre-flight failed:[/red] {exc}")
+                    raise typer.Exit(code=1)
+            if contigs and contigs.is_file():
+                local_files.append(contigs)
+
+        out_dir = out_dir or Path(f"gx_{sample_label}")
+
+    probe = probe_system(output_dir=out_dir, input_paths=local_files or None, paths=paths)
+    target_srv = normalize_server_url(server or str(load_config(paths).get("active_server", "https://usegalaxy.eu")))
+    try:
+        ensure_cache_fresh(server=target_srv, paths=paths)
+    except (AuthError, requests.RequestException, OSError):
+        pass
+
+    resolved_dbs, db_disks, db_rams = _resolve_pipeline_dbs(
+        server_url=target_srv,
+        steps=steps,
+        kraken2_db=kraken2_db,
+        metaphlan_db=metaphlan_db,
+        humann_nuc_db=humann_nuc_db,
+        humann_prot_db=humann_prot_db,
+        paths=paths,
+    )
+    local_bytes = sum(p.stat().st_size for p in local_files if p.exists())
+    plan_steps = plan_pipeline_steps(probe, steps, input_bytes=local_bytes, db_disks_gb=db_disks, db_rams_gb=db_rams)
+
+    server_host = target_srv.split("://", 1)[-1].split("/", 1)[0]
+    table = Table(title=f"{command_name} Plan ({sample_label})")
+    table.add_column("Step", style="bold")
+    table.add_column("Where", justify="center")
+    table.add_column("Safe RAM", justify="right")
+    table.add_column("Usable RAM", justify="right")
+    table.add_column("Reason")
+    for s in plan_steps:
+        table.add_row(s.step, f"[cyan]CLOUD ({server_host})[/cyan]", f"{s.safe_ram_gb:.1f} GB", f"{s.usable_ram_gb:.1f} GB", "; ".join(s.reasons))
+    console.print(table)
+
+    if dry_run:
+        return
+
+    # Health + tool-parity failover across public usegalaxy.* servers when server isn't pinned
+    req_tool_keys = sorted({STEP_TOOL_MAP[s] for s in steps})
+    if auto_failover and server is None and not resume_run:
+        ok, info = probe_server_health(target_srv)
+        has_all_tools = all(get_tool_id(k, server=target_srv, paths=paths) for k in req_tool_keys)
+        if not ok or not has_all_tools:
+            for cand in FAILOVER_SERVERS:
+                if cand == target_srv:
+                    continue
+                c_ok, _ = probe_server_health(cand)
+                c_key, _ = load_api_key(cand, paths=paths)
+                if not c_ok or not c_key:
+                    continue
+                if all(get_tool_id(k, server=cand, paths=paths) for k in req_tool_keys):
+                    err_console.print(f"[yellow]Failover Notice:[/yellow] Switching from {target_srv} ({info or 'missing tool'}) to {cand}.")
+                    target_srv = cand
+                    resolved_dbs, _, _ = _resolve_pipeline_dbs(
+                        server_url=target_srv,
+                        steps=steps,
+                        kraken2_db=kraken2_db,
+                        metaphlan_db=metaphlan_db,
+                        humann_nuc_db=humann_nuc_db,
+                        humann_prot_db=humann_prot_db,
+                        paths=paths,
+                    )
+                    break
+
+    _maybe_confirm_non_sensitive(target_srv, input_mode, confirm_non_sensitive, is_tty, err_console)
+
+    try:
+        auth_st = get_auth_status(server=target_srv, paths=paths)
+    except AuthError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1)
+    if not auth_st.api_key:
+        if is_tty:
+            _perform_auth_login(server=auth_st.server_url, sync=False, prompt_sync=False)
+            auth_st = get_auth_status(server=auth_st.server_url, paths=paths)
+        else:
+            err_console.print(f"[red]Not authenticated.[/red] Set GX_API_KEY or run: gx auth login --server {auth_st.server_url}")
+            raise typer.Exit(code=1)
+
+    resolved_tools: dict[str, str] = {}
+    missing_tools: list[str] = []
+    for tkey in req_tool_keys:
+        tid = get_tool_id(tkey, server=auth_st.server_url, paths=paths)
+        if tid:
+            resolved_tools[tkey] = tid
+        else:
+            missing_tools.append(tkey)
+    if missing_tools:
+        try:
+            with err_console.status(f"Syncing tool catalog from {auth_st.server_url}..."):
+                sync_cache(server=auth_st.server_url, with_histories=False, paths=paths)
+        except (AuthError, BioBlendConnectionError, requests.RequestException) as exc:
+            err_console.print(f"[red]Failed to sync tool catalog:[/red] {exc}")
+            raise typer.Exit(code=1)
+        for tkey in list(missing_tools):
+            tid = get_tool_id(tkey, server=auth_st.server_url, paths=paths)
+            if tid:
+                resolved_tools[tkey] = tid
+                missing_tools.remove(tkey)
+        resolved_dbs, _, _ = _resolve_pipeline_dbs(
+            server_url=auth_st.server_url,
+            steps=steps,
+            kraken2_db=kraken2_db,
+            metaphlan_db=metaphlan_db,
+            humann_nuc_db=humann_nuc_db,
+            humann_prot_db=humann_prot_db,
+            paths=paths,
+        )
+    if missing_tools:
+        err_console.print(f"[red]Error:[/red] Missing tool(s) on {auth_st.server_url}: {', '.join(missing_tools)}.")
+        raise typer.Exit(code=1)
+
+    run_id = resume_run_id or uuid.uuid4().hex[:8]
+    probe_snapshot = {
+        "total_ram_gb": probe.total_ram_gb,
+        "usable_ram_gb": probe.usable_ram_gb,
+        "cpu_cores": probe.cpu_cores,
+        "memory_pressure_avg10": probe.memory_pressure_avg10,
+        "swap_used_gb": probe.swap_used_gb,
+        "uplink_mbps": probe.uplink_mbps,
+    }
+
+    with make_client(auth_st.server_url, auth_st.api_key) as gi:
+        try:
+            if resume_run:
+                run_hid = str(resume_run["history_id"])
+                reads_ref_id = str((resume_state or {}).get("refs", {}).get("reads_ref_id") or "")
+                reads_is_pc = bool((resume_state or {}).get("refs", {}).get("reads_is_paired_col"))
+                r2_id = (resume_state or {}).get("refs", {}).get("reads_r2_id")
+            else:
+                with err_console.status("Checking quota & creating Galaxy pipeline history..."):
+                    check_quota_before_run(gi, ignore_warn=ignore_quota_warn)
+                    inputs_hid = get_or_create_inputs_history(gi)
+                    run_hid = create_run_history(gi, run_id, command_name.replace(" ", "-"))
+                reads_ref_id = ""
+                reads_is_pc = False
+                r2_id = None
+                init_refs: dict = {}
+
+                if contigs and contigs.is_file():
+                    gz_c, created_c = ensure_gzip_staged(contigs, paths=paths, seq_format="fasta")
+                    try:
+                        c_hda, _ = upload_local_fastq_with_dedup(
+                            gi,
+                            server_url=auth_st.server_url,
+                            inputs_history_id=inputs_hid,
+                            local_path=gz_c,
+                            display_name=gz_c.name,
+                            paths=paths,
+                            file_type="fasta.gz",
+                        )
+                        copied_c = retry_galaxy_call(lambda: gi.histories.copy_dataset(run_hid, c_hda, source="hda"))
+                        init_refs["contigs_hda_id"] = str(copied_c["id"])
+                    finally:
+                        if created_c:
+                            gz_c.unlink(missing_ok=True)
+                elif contigs_gx_id:
+                    copied_c = retry_galaxy_call(lambda: gi.histories.copy_dataset(run_hid, contigs_gx_id, source="hda"))
+                    init_refs["contigs_hda_id"] = str(copied_c["id"])
+
+                need_reads = any(s in steps for s in ("fastp", "kraken2", "metaphlan", "humann", "megahit", "bowtie2"))
+                if need_reads:
+                    if sra:
+                        ena_info = resolve_ena_fastq_urls(sra)
+                        fetched = False
+                        if ena_info:
+                            try:
+                                hda_ids, is_paired = fetch_ena_urls_to_galaxy(gi, run_hid, ena_info)
+                                reads_ref_id = hda_ids[0]
+                                r2_id = hda_ids[1] if is_paired else None
+                                fetched = True
+                            except StagingError as exc:
+                                err_console.print(f"[yellow]ENA URL fetch failed ({exc}); falling back to fasterq_dump...[/yellow]")
+                        if not fetched:
+                            fq_tid = get_tool_id("fasterq_dump", server=auth_st.server_url, paths=paths)
+                            if not fq_tid:
+                                raise GalaxyRunError("ENA URLs unavailable and fasterq_dump missing.")
+                            reads_ref_id, reads_is_pc = fetch_accession_via_fasterq(gi, run_hid, sra, fq_tid)
+                    elif gx_id:
+                        try:
+                            col = retry_galaxy_call(lambda: gi.dataset_collections.show_dataset_collection(gx_id))
+                            reads_ref_id = str(col["id"])
+                            reads_is_pc = col.get("collection_type") == "paired"
+                        except BioBlendConnectionError:
+                            copied = retry_galaxy_call(lambda: gi.histories.copy_dataset(run_hid, gx_id, source="hda"))
+                            reads_ref_id = str(copied["id"])
+                    else:
+                        read_inputs = [p for p in (r1, r2, reads) if p is not None]
+                        staged_tmp: list[Path] = []
+                        try:
+                            up_ids: list[str] = []
+                            for fp in read_inputs:
+                                gz_p, created = ensure_gzip_staged(fp, paths=paths, seq_format=detected_seq_format)
+                                if created:
+                                    staged_tmp.append(gz_p)
+                                hid_up, cached = upload_local_fastq_with_dedup(
+                                    gi,
+                                    server_url=auth_st.server_url,
+                                    inputs_history_id=inputs_hid,
+                                    local_path=gz_p,
+                                    display_name=gz_p.name,
+                                    paths=paths,
+                                    file_type="fasta.gz" if detected_seq_format == "fasta" else "fastqsanger.gz",
+                                )
+                                if cached:
+                                    console.print(f"[green]SHA-256 deduplication hit[/green] for {fp.name}.")
+                                copied = retry_galaxy_call(lambda: gi.histories.copy_dataset(run_hid, hid_up, source="hda"))
+                                up_ids.append(str(copied["id"]))
+                            reads_ref_id = up_ids[0]
+                            r2_id = up_ids[1] if len(up_ids) == 2 else None
+                        finally:
+                            for tmp_p in staged_tmp:
+                                tmp_p.unlink(missing_ok=True)
+                resume_state = {"refs": init_refs} if init_refs else None
+
+            console.print(f"Pipeline Run [bold]{run_id}[/bold] | History: {run_hid} | Output: {out_dir}")
+            console.print(f"[dim]Watch live in browser: {auth_st.server_url}/histories/view?id={run_hid}[/dim]")
+            manifest = execute_galaxy_pipeline(
+                gi,
+                run_id=run_id,
+                server_url=auth_st.server_url,
+                history_id=run_hid,
+                sample_label=sample_label,
+                steps=steps,
+                reads_ref_id=reads_ref_id,
+                is_paired_collection=reads_is_pc,
+                r2_hda_id=r2_id,
+                resolved_tools=resolved_tools,
+                resolved_dbs=resolved_dbs,
+                out_dir=out_dir,
+                paths=paths,
+                params=params or {},
+                probe_snapshot=probe_snapshot,
+                resume_state=resume_state,
+                download_contigs=download_contigs,
+                abricate_db=abricate_db,
+            )
+            console.print(f"[green]Pipeline complete:[/green] {out_dir}/manifest.json ({len(manifest['completed_steps'])} steps)")
+            for sname, summary in (manifest.get("summaries") or {}).items():
+                console.print(f"  [bold]{sname}[/bold]: {summary}")
+            for warn in manifest.get("warnings") or []:
+                console.print(f"  [yellow]Warning:[/yellow] {warn}")
+            if export_rocrate:
+                crate_path = out_dir / f"{sample_label}.rocrate.zip"
+                build_rocrate_zip(run_id, crate_path, paths=paths, gi=gi, include_galaxy_crate=False)
+                console.print(f"[green]RO-Crate exported:[/green] {crate_path}")
+        except KeyboardInterrupt:
+            err_console.print(f"\n[yellow]Detached.[/yellow] Resume later with: [bold]gx pipeline --resume {run_id}[/bold]")
+            raise typer.Exit(code=130)
+        except (GalaxyRunError, StagingError, BioBlendConnectionError, requests.RequestException, ValueError) as exc:
+            err_console.print(f"[red]Pipeline failed:[/red] {exc}\nResume after fixing with: gx pipeline --resume {run_id}")
+            raise typer.Exit(code=1)
+
+
+@app.command(rich_help_panel="Metagenomics Pipeline")
+def fastp(
+    r1: Optional[Path] = typer.Option(None, "--r1", "-1", help="Forward FASTQ(.gz/.bz2) reads."),
+    r2: Optional[Path] = typer.Option(None, "--r2", "-2", help="Reverse FASTQ(.gz/.bz2) reads."),
+    reads: Optional[Path] = typer.Option(None, "--reads", "-r", help="Single-end FASTQ(.gz/.bz2) reads."),
+    sra: Optional[str] = typer.Option(None, "--sra", "--ena", help="ENA/SRA accession (0 MB upload)."),
+    gx_id: Optional[str] = typer.Option(None, "--gx-id", help="Galaxy HDA or paired collection ID."),
+    out_dir: Optional[Path] = typer.Option(None, "--out-dir", "-o", help="Output directory."),
+    server: Optional[str] = typer.Option(None, "--server", "-s", help="Galaxy server preset or URL."),
+    confirm_non_sensitive: bool = typer.Option(False, "--confirm-non-sensitive", help="Confirm local reads contain no protected PII."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show plan without running."),
+    no_interactive: bool = typer.Option(False, "--no-interactive", help="Disable prompts."),
+) -> None:
+    """Trim adapters and run FASTQ quality filtering via Galaxy fastp."""
+    _run_galaxy_dag(command_name="gx fastp", steps=("fastp",), r1=r1, r2=r2, reads=reads, sra=sra, gx_id=gx_id, out_dir=out_dir, server=server, confirm_non_sensitive=confirm_non_sensitive, dry_run=dry_run, no_interactive=no_interactive)
+
+
+@app.command(rich_help_panel="Metagenomics Pipeline")
+def humann(
+    r1: Optional[Path] = typer.Option(None, "--r1", "-1", help="Forward FASTQ(.gz/.bz2) reads."),
+    r2: Optional[Path] = typer.Option(None, "--r2", "-2", help="Reverse FASTQ(.gz/.bz2) reads."),
+    reads: Optional[Path] = typer.Option(None, "--reads", "-r", help="Single-end FASTQ(.gz/.bz2) reads."),
+    sra: Optional[str] = typer.Option(None, "--sra", "--ena", help="ENA/SRA accession (0 MB upload)."),
+    gx_id: Optional[str] = typer.Option(None, "--gx-id", help="Galaxy dataset HDA ID."),
+    metaphlan_db: Optional[str] = typer.Option(None, "--metaphlan-db", help="MetaPhlAn DB alias or ID."),
+    nucleotide_db: Optional[str] = typer.Option(None, "--nucleotide-db", help="HUMAnN ChocoPhlAn DB alias or ID."),
+    protein_db: Optional[str] = typer.Option(None, "--protein-db", help="HUMAnN UniRef DIAMOND DB alias or ID."),
+    out_dir: Optional[Path] = typer.Option(None, "--out-dir", "-o", help="Output directory."),
+    server: Optional[str] = typer.Option(None, "--server", "-s", help="Galaxy server preset or URL."),
+    confirm_non_sensitive: bool = typer.Option(False, "--confirm-non-sensitive", help="Confirm local reads contain no protected PII."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show plan without running."),
+    no_interactive: bool = typer.Option(False, "--no-interactive", help="Disable prompts."),
+) -> None:
+    """Profile microbial gene families and metabolic pathways via HUMAnN 3."""
+    _run_galaxy_dag(command_name="gx humann", steps=("humann",), r1=r1, r2=r2, reads=reads, sra=sra, gx_id=gx_id, out_dir=out_dir, metaphlan_db=metaphlan_db, humann_nuc_db=nucleotide_db, humann_prot_db=protein_db, server=server, confirm_non_sensitive=confirm_non_sensitive, dry_run=dry_run, no_interactive=no_interactive)
+
+
+@app.command(rich_help_panel="Metagenomics Pipeline")
+def megahit(
+    r1: Optional[Path] = typer.Option(None, "--r1", "-1", help="Forward FASTQ(.gz/.bz2) reads."),
+    r2: Optional[Path] = typer.Option(None, "--r2", "-2", help="Reverse FASTQ(.gz/.bz2) reads."),
+    reads: Optional[Path] = typer.Option(None, "--reads", "-r", help="Single-end FASTQ(.gz/.bz2) reads."),
+    sra: Optional[str] = typer.Option(None, "--sra", "--ena", help="ENA/SRA accession (0 MB upload)."),
+    gx_id: Optional[str] = typer.Option(None, "--gx-id", help="Galaxy HDA or paired collection ID."),
+    download_contigs: bool = typer.Option(True, "--download-contigs/--no-download-contigs", help="Download assembled contigs FASTA locally."),
+    out_dir: Optional[Path] = typer.Option(None, "--out-dir", "-o", help="Output directory."),
+    server: Optional[str] = typer.Option(None, "--server", "-s", help="Galaxy server preset or URL."),
+    confirm_non_sensitive: bool = typer.Option(False, "--confirm-non-sensitive", help="Confirm local reads contain no protected PII."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show plan without running."),
+    no_interactive: bool = typer.Option(False, "--no-interactive", help="Disable prompts."),
+) -> None:
+    """Assemble complex metagenomes with MEGAHIT (plus MetaQUAST stats)."""
+    _run_galaxy_dag(command_name="gx megahit", steps=("megahit", "quast"), r1=r1, r2=r2, reads=reads, sra=sra, gx_id=gx_id, download_contigs=download_contigs, out_dir=out_dir, server=server, confirm_non_sensitive=confirm_non_sensitive, dry_run=dry_run, no_interactive=no_interactive)
+
+
+@app.command(rich_help_panel="Metagenomics Pipeline")
+def quast(
+    contigs: Optional[Path] = typer.Option(None, "--contigs", "-c", help="Assembled contigs FASTA(.gz/.bz2)."),
+    gx_id: Optional[str] = typer.Option(None, "--gx-id", help="Galaxy contigs HDA ID."),
+    out_dir: Optional[Path] = typer.Option(None, "--out-dir", "-o", help="Output directory."),
+    server: Optional[str] = typer.Option(None, "--server", "-s", help="Galaxy server preset or URL."),
+    confirm_non_sensitive: bool = typer.Option(False, "--confirm-non-sensitive", help="Confirm local contigs contain no protected PII."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show plan without running."),
+    no_interactive: bool = typer.Option(False, "--no-interactive", help="Disable prompts."),
+) -> None:
+    """Evaluate metagenome assembly quality using MetaQUAST."""
+    _run_galaxy_dag(command_name="gx quast", steps=("quast",), contigs=contigs, contigs_gx_id=gx_id, out_dir=out_dir, server=server, confirm_non_sensitive=confirm_non_sensitive, dry_run=dry_run, no_interactive=no_interactive)
+
+
+@app.command(rich_help_panel="Metagenomics Pipeline")
+def amr(
+    contigs: Optional[Path] = typer.Option(None, "--contigs", "-c", help="Assembled contigs FASTA(.gz/.bz2)."),
+    gx_id: Optional[str] = typer.Option(None, "--gx-id", help="Galaxy contigs HDA ID."),
+    abricate_db: str = typer.Option("ncbi", "--abricate-db", help="ABRicate DB: ncbi, card, resfinder, vfdb, megares, etc."),
+    host_db: str = typer.Option("pluspf", "--host-db", help="Kraken2 DB for contig host tagging."),
+    with_plasmids: bool = typer.Option(True, "--plasmids/--no-plasmids", help="Run PlasmidFinder replicon typing."),
+    with_host_tag: bool = typer.Option(True, "--host-tag/--no-host-tag", help="Tag AMR contigs with Kraken2 taxonomy."),
+    out_dir: Optional[Path] = typer.Option(None, "--out-dir", "-o", help="Output directory."),
+    server: Optional[str] = typer.Option(None, "--server", "-s", help="Galaxy server preset or URL."),
+    confirm_non_sensitive: bool = typer.Option(False, "--confirm-non-sensitive", help="Confirm local contigs contain no protected PII."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show plan without running."),
+    no_interactive: bool = typer.Option(False, "--no-interactive", help="Disable prompts."),
+) -> None:
+    """Screen assembled contigs for AMR genes, plasmids, and host taxonomy."""
+    steps = ["amrfinderplus", "abricate"]
+    if with_plasmids:
+        steps.append("plasmidfinder")
+    if with_host_tag:
+        steps.append("contig_kraken2")
+    _run_galaxy_dag(command_name="gx amr", steps=tuple(steps), contigs=contigs, contigs_gx_id=gx_id, abricate_db=abricate_db, kraken2_db=host_db, out_dir=out_dir, server=server, confirm_non_sensitive=confirm_non_sensitive, dry_run=dry_run, no_interactive=no_interactive)
+
+
+@app.command(rich_help_panel="Metagenomics Pipeline")
+def mag(
+    r1: Optional[Path] = typer.Option(None, "--r1", "-1", help="Forward FASTQ(.gz/.bz2) reads."),
+    r2: Optional[Path] = typer.Option(None, "--r2", "-2", help="Reverse FASTQ(.gz/.bz2) reads."),
+    sra: Optional[str] = typer.Option(None, "--sra", "--ena", help="ENA/SRA accession (0 MB upload)."),
+    gx_id: Optional[str] = typer.Option(None, "--gx-id", help="Galaxy paired collection ID."),
+    contigs: Optional[Path] = typer.Option(None, "--contigs", "-c", help="Optional pre-assembled contigs FASTA (skips MEGAHIT)."),
+    out_dir: Optional[Path] = typer.Option(None, "--out-dir", "-o", help="Output directory."),
+    server: Optional[str] = typer.Option(None, "--server", "-s", help="Galaxy server preset or URL."),
+    confirm_non_sensitive: bool = typer.Option(False, "--confirm-non-sensitive", help="Confirm local reads contain no protected PII."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show plan without running."),
+    no_interactive: bool = typer.Option(False, "--no-interactive", help="Disable prompts."),
+) -> None:
+    """Recover and QC metagenome-assembled genomes (bowtie2 -> depth -> MetaBAT2 -> CheckM2)."""
+    steps = ("bowtie2", "jgi_depths", "metabat2", "checkm2") if contigs else ("megahit", "quast", "bowtie2", "jgi_depths", "metabat2", "checkm2")
+    _run_galaxy_dag(command_name="gx mag", steps=steps, r1=r1, r2=r2, sra=sra, gx_id=gx_id, contigs=contigs, out_dir=out_dir, server=server, confirm_non_sensitive=confirm_non_sensitive, dry_run=dry_run, no_interactive=no_interactive)
+
+
+@app.command(rich_help_panel="Metagenomics Pipeline")
+def pipeline(
+    preset: str = typer.Option("full", "--preset", "-p", help="Preset DAG: qc, profile, functional, amr, mag, or full."),
+    steps: Optional[str] = typer.Option(None, "--steps", help="Comma-separated step override (overrides --preset)."),
+    config: Optional[Path] = typer.Option(None, "--config", help="Optional declarative TOML pipeline config."),
+    with_humann: bool = typer.Option(False, "--with-humann", help="Include HUMAnN 3 functional profiling in the preset."),
+    r1: Optional[Path] = typer.Option(None, "--r1", "-1", help="Forward FASTQ(.gz/.bz2) reads."),
+    r2: Optional[Path] = typer.Option(None, "--r2", "-2", help="Reverse FASTQ(.gz/.bz2) reads."),
+    reads: Optional[Path] = typer.Option(None, "--reads", "-r", help="Single-end FASTQ(.gz/.bz2) reads."),
+    sra: Optional[str] = typer.Option(None, "--sra", "--ena", help="ENA/SRA accession (0 MB upload)."),
+    gx_id: Optional[str] = typer.Option(None, "--gx-id", help="Galaxy HDA or paired collection ID."),
+    kraken2_db: Optional[str] = typer.Option(None, "--kraken2-db", help="Kraken2 DB alias or ID."),
+    metaphlan_db: Optional[str] = typer.Option(None, "--metaphlan-db", help="MetaPhlAn DB alias or ID."),
+    abricate_db: str = typer.Option("ncbi", "--abricate-db", help="ABRicate DB: ncbi, card, resfinder, etc."),
+    download_contigs: bool = typer.Option(False, "--download-contigs", help="Also download MEGAHIT contigs FASTA locally."),
+    export_rocrate: bool = typer.Option(False, "--export-rocrate", help="Build RO-Crate 1.1 provenance zip on completion."),
+    resume: Optional[str] = typer.Option(None, "--resume", help="Resume a checkpointed pipeline run ID from state.db."),
+    out_dir: Optional[Path] = typer.Option(None, "--out-dir", "-o", help="Output directory for reports, manifest.json, and SHA256SUMS."),
+    server: Optional[str] = typer.Option(None, "--server", "-s", help="Galaxy server preset or URL."),
+    confirm_non_sensitive: bool = typer.Option(False, "--confirm-non-sensitive", help="Confirm local reads contain no protected PII."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show full DAG dispatch plan without executing."),
+    no_interactive: bool = typer.Option(False, "--no-interactive", help="Disable prompts."),
+) -> None:
+    """Run an end-to-end, checkpointed, reproducible metagenomics pipeline."""
+    from rich.console import Console
+    from gx.pipeline import load_pipeline_config, resolve_pipeline_steps
+
+    cfg: dict = {}
+    if config is not None:
+        try:
+            cfg = load_pipeline_config(config)
+        except ValueError as exc:
+            Console(stderr=True).print(f"[red]Error:[/red] {exc}")
+            raise typer.Exit(code=2)
+        preset = str(cfg.get("preset", preset))
+        if steps is None and isinstance(cfg.get("steps"), list):
+            steps = ",".join(str(x) for x in cfg["steps"])
+        with_humann = bool(cfg.get("with_humann", with_humann))
+        sra = sra or cfg.get("sra") or cfg.get("ena")
+        kraken2_db = kraken2_db or cfg.get("kraken2_db")
+        metaphlan_db = metaphlan_db or cfg.get("metaphlan_db")
+        abricate_db = str(cfg.get("abricate_db", abricate_db))
+        download_contigs = bool(cfg.get("download_contigs", download_contigs))
+        export_rocrate = bool(cfg.get("export_rocrate", export_rocrate))
+
+    custom = [x for x in steps.split(",")] if steps else None
+    try:
+        resolved_steps = resolve_pipeline_steps(preset, with_humann=with_humann, custom_steps=custom)
+    except ValueError as exc:
+        Console(stderr=True).print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=2)
+
+    _run_galaxy_dag(
+        command_name=f"gx pipeline ({preset})",
+        steps=resolved_steps,
+        r1=r1,
+        r2=r2,
+        reads=reads,
+        sra=sra,
+        gx_id=gx_id,
+        out_dir=out_dir,
+        kraken2_db=kraken2_db,
+        metaphlan_db=metaphlan_db,
+        abricate_db=abricate_db,
+        download_contigs=download_contigs,
+        export_rocrate=export_rocrate,
+        resume_run_id=resume,
+        params={"preset": preset, "with_humann": with_humann, "abricate_db": abricate_db},
+        server=server,
+        confirm_non_sensitive=confirm_non_sensitive,
+        dry_run=dry_run,
+        no_interactive=no_interactive,
+    )
+
+
+@app.command(rich_help_panel="Cloud Lifecycle & Auth")
+def export(
+    run_id: str = typer.Argument(..., help="Run ID to export from state.db."),
+    output: Optional[Path] = typer.Option(None, "--output", "-o", help="Output RO-Crate zip path."),
+    include_galaxy_crate: bool = typer.Option(False, "--include-galaxy-crate", help="Also fetch Galaxy history rocrate.zip via API."),
+    include_artifacts: bool = typer.Option(True, "--artifacts/--no-artifacts", help="Bundle downloaded local result files."),
+) -> None:
+    """Export a FAIR RO-Crate 1.1 provenance archive (manifest, step logs, SHA256SUMS)."""
+    from rich.console import Console
+    from gx import state
+    from gx.auth import AuthError, get_auth_status, make_client
+    from gx.paths import get_paths
+    from gx.pipeline import build_rocrate_zip
+
+    console = Console()
+    err_console = Console(stderr=True)
+    paths = get_paths()
+    out_zip = output or Path(f"gx_{run_id}.rocrate.zip")
+
+    try:
+        if include_galaxy_crate:
+            run = state.get_run(paths.state_db, run_id)
+            if not run:
+                raise ValueError(f"Run {run_id!r} not found.")
+            auth_st = get_auth_status(server=run["server_url"], paths=paths)
+            if not auth_st.api_key:
+                raise AuthError("Missing API key for --include-galaxy-crate.")
+            with make_client(auth_st.server_url, auth_st.api_key) as gi:
+                crate = build_rocrate_zip(run_id, out_zip, paths=paths, gi=gi, include_galaxy_crate=True, include_local_artifacts=include_artifacts)
+        else:
+            crate = build_rocrate_zip(run_id, out_zip, paths=paths, include_galaxy_crate=False, include_local_artifacts=include_artifacts)
+    except (ValueError, AuthError, RuntimeError) as exc:
+        err_console.print(f"[red]Export failed:[/red] {exc}")
+        raise typer.Exit(code=1)
+    console.print(f"[green]RO-Crate exported:[/green] {crate}")
+
+
 @app.command(rich_help_panel="Metagenomics Analysis")
 def viz(
     report: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True, help="Path to Kraken2 .report file."),
@@ -2182,7 +2866,17 @@ def main() -> None:
 
             typer.echo(f"gx {__version__}")
             return
-        if tool_sub in {"kraken2", "metaphlan"} and isinstance(app, typer.Typer):
+        multicall_cmds = {
+            "kraken2": (kraken2, _SmartCommand, _KRAKEN2_EPILOG),
+            "metaphlan": (metaphlan, _SmartCommand, _METAPHLAN_EPILOG),
+            "fastp": (fastp, None, None),
+            "humann": (humann, None, None),
+            "megahit": (megahit, None, None),
+            "quast": (quast, None, None),
+            "amr": (amr, None, None),
+            "mag": (mag, None, None),
+        }
+        if tool_sub in multicall_cmds and isinstance(app, typer.Typer):
             args = list(sys.argv[1:])
             if args and args[0] == tool_sub:
                 args = args[1:]
@@ -2193,10 +2887,11 @@ def main() -> None:
                 no_args_is_help=False,
                 rich_markup_mode="rich",
             )
-            if tool_sub == "kraken2":
-                single.command(cls=_SmartCommand, epilog=_KRAKEN2_EPILOG)(kraken2)
+            fn, cls_override, epilog = multicall_cmds[tool_sub]
+            if cls_override is not None:
+                single.command(cls=cls_override, epilog=epilog)(fn)
             else:
-                single.command(cls=_SmartCommand, epilog=_METAPHLAN_EPILOG)(metaphlan)
+                single.command()(fn)
             single(prog_name=invoked)
             return
         if not (len(sys.argv) > 1 and sys.argv[1] == tool_sub):

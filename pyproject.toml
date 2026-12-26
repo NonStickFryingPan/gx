@@ -27,6 +27,12 @@ dev = ["pytest>=8.0", "hypothesis>=6.0"]
 gx = "gx.cli:main"
 gx-kraken2 = "gx.cli:main"
 gx-metaphlan = "gx.cli:main"
+gx-fastp = "gx.cli:main"
+gx-humann = "gx.cli:main"
+gx-megahit = "gx.cli:main"
+gx-quast = "gx.cli:main"
+gx-amr = "gx.cli:main"
+gx-mag = "gx.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
