@@ -576,6 +576,7 @@ def export_history_rocrate(
     if not isinstance(res, dict) or not res.get("storage_request_id"):
         raise GalaxyRunError(f"prepare_store_download did not return storage_request_id: {res}")
     req_id = str(res["storage_request_id"])
+    task_id = str((res.get("task") or {}).get("id") or "")
 
     deadline = time.monotonic() + timeout_s
     delay = 2.0
@@ -583,8 +584,20 @@ def export_history_rocrate(
         ready_resp = retry_galaxy_call(lambda: gi.make_get_request(f"{gi.url}/short_term_storage/{req_id}/ready"))
         if getattr(ready_resp, "status_code", 0) == 200 and ready_resp.json() is True:
             break
+        if task_id:
+            try:
+                t_resp = gi.make_get_request(f"{gi.url}/tasks/{task_id}/state")
+                if getattr(t_resp, "status_code", 0) == 200 and str(t_resp.json()).upper() == "FAILURE":
+                    raise GalaxyRunError(f"Galaxy RO-Crate task {task_id} failed on server.")
+            except GalaxyRunError:
+                raise
+            except Exception:
+                pass
         if time.monotonic() >= deadline:
-            raise GalaxyRunError(f"Timed out waiting for Galaxy RO-Crate export ({req_id}).")
+            raise GalaxyRunError(
+                f"Timed out waiting for Galaxy RO-Crate export ({req_id}); "
+                "use local `gx export <run_id>` (instant) or retry when Galaxy task queue clears."
+            )
         time.sleep(delay)
         delay = min(15.0, delay * 1.5)
 

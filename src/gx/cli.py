@@ -2780,8 +2780,9 @@ def pipeline(
         Console(stderr=True).print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(code=2)
 
+    plan_label = "custom" if custom else preset
     _run_galaxy_dag(
-        command_name=f"gx pipeline ({preset})",
+        command_name=f"gx pipeline ({plan_label})",
         steps=resolved_steps,
         r1=r1,
         r2=r2,
