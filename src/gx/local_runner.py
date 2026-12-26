@@ -440,3 +440,118 @@ def run_local_metaphlan(
     res = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if res.returncode != 0:
         raise RuntimeError(f"Local metaphlan failed (exit {res.returncode}): {res.stderr.strip()[:400]}")
+
+
+def parse_fastp_json(json_path: Path) -> dict[str, Any]:
+    """Extract read/base counts, Q30 rate, GC, and duplication rate from a fastp JSON report."""
+    import json
+
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+    summary = data.get("summary") or {}
+    before = summary.get("before_filtering") or {}
+    after = summary.get("after_filtering") or {}
+    dup = data.get("duplication") or {}
+    return {
+        "reads_before": int(before.get("total_reads") or 0),
+        "reads_after": int(after.get("total_reads") or 0),
+        "bases_after": int(after.get("total_bases") or 0),
+        "q30_rate_after": round(float(after.get("q30_rate") or 0.0) * 100.0, 2),
+        "gc_pct_after": round(float(after.get("gc_content") or 0.0) * 100.0, 2),
+        "duplication_pct": round(float(dup.get("rate") or 0.0) * 100.0, 2),
+    }
+
+
+def parse_quast_tabular(tabular_path: Path) -> dict[str, Any]:
+    """Parse MetaQUAST/QUAST report.tsv into key assembly quality metrics."""
+    metrics: dict[str, Any] = {}
+    for line in tabular_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        key, val = parts[0].strip(), parts[1].strip()
+        if key in {"# contigs", "# contigs (>= 0 bp)", "Total length", "Largest contig", "N50", "L50", "GC (%)"}:
+            try:
+                metrics[key] = float(val) if "." in val else int(val)
+            except ValueError:
+                metrics[key] = val
+    return metrics
+
+
+def parse_amrfinder_tsv(report_path: Path) -> dict[str, Any]:
+    """Summarize AMRFinderPlus hits (total count, unique genes, drug classes, contigs)."""
+    lines = [ln for ln in report_path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+    if len(lines) <= 1:
+        return {"hits": 0, "genes": [], "classes": [], "contigs": []}
+    headers = [h.strip() for h in lines[0].split("\t")]
+    idx_gene = headers.index("Gene symbol") if "Gene symbol" in headers else (headers.index("Element symbol") if "Element symbol" in headers else -1)
+    idx_class = headers.index("Class") if "Class" in headers else -1
+    idx_ctg = headers.index("Contig id") if "Contig id" in headers else -1
+    genes: set[str] = set()
+    classes: set[str] = set()
+    contigs: set[str] = set()
+    hits = 0
+    for ln in lines[1:]:
+        cols = ln.split("\t")
+        hits += 1
+        if 0 <= idx_gene < len(cols) and cols[idx_gene].strip():
+            genes.add(cols[idx_gene].strip())
+        if 0 <= idx_class < len(cols) and cols[idx_class].strip():
+            classes.add(cols[idx_class].strip())
+        if 0 <= idx_ctg < len(cols) and cols[idx_ctg].strip():
+            contigs.add(cols[idx_ctg].strip())
+    return {"hits": hits, "genes": sorted(genes), "classes": sorted(classes), "contigs": sorted(contigs)}
+
+
+def parse_abricate_tsv(report_path: Path) -> dict[str, Any]:
+    """Summarize ABRicate hits (total count, unique genes, databases, resistance classes)."""
+    lines = [ln for ln in report_path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+    if len(lines) <= 1:
+        return {"hits": 0, "genes": [], "databases": [], "resistance": []}
+    headers = [h.strip().lstrip("#") for h in lines[0].split("\t")]
+    idx_gene = headers.index("GENE") if "GENE" in headers else -1
+    idx_db = headers.index("DATABASE") if "DATABASE" in headers else -1
+    idx_res = headers.index("RESISTANCE") if "RESISTANCE" in headers else -1
+    genes: set[str] = set()
+    dbs: set[str] = set()
+    res_set: set[str] = set()
+    hits = 0
+    for ln in lines[1:]:
+        cols = ln.split("\t")
+        hits += 1
+        if 0 <= idx_gene < len(cols) and cols[idx_gene].strip():
+            genes.add(cols[idx_gene].strip())
+        if 0 <= idx_db < len(cols) and cols[idx_db].strip():
+            dbs.add(cols[idx_db].strip())
+        if 0 <= idx_res < len(cols) and cols[idx_res].strip():
+            res_set.add(cols[idx_res].strip())
+    return {"hits": hits, "genes": sorted(genes), "databases": sorted(dbs), "resistance": sorted(res_set)}
+
+
+def parse_checkm2_quality(quality_path: Path) -> dict[str, Any]:
+    """Count total, high-quality (MIMAG >=90% comp / <=5% cont), and medium-quality MAGs."""
+    lines = [ln for ln in quality_path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+    if len(lines) <= 1:
+        return {"total_bins": 0, "hq_mags": 0, "mq_mags": 0, "lq_bins": 0}
+    headers = [h.strip() for h in lines[0].split("\t")]
+    idx_comp = headers.index("Completeness") if "Completeness" in headers else 1
+    idx_cont = headers.index("Contamination") if "Contamination" in headers else 2
+    total = hq = mq = lq = 0
+    for ln in lines[1:]:
+        cols = ln.split("\t")
+        if max(idx_comp, idx_cont) >= len(cols):
+            continue
+        try:
+            comp = float(cols[idx_comp])
+            cont = float(cols[idx_cont])
+        except ValueError:
+            continue
+        if not (math.isfinite(comp) and math.isfinite(cont)):
+            continue
+        total += 1
+        if comp >= 90.0 and cont <= 5.0:
+            hq += 1
+        elif comp >= 50.0 and cont <= 10.0:
+            mq += 1
+        else:
+            lq += 1
+    return {"total_bins": total, "hq_mags": hq, "mq_mags": mq, "lq_bins": lq}

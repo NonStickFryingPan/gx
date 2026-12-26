@@ -171,6 +171,439 @@ def submit_metaphlan_job(
     return str(jobs[0]["id"])
 
 
+def _run_tool_and_get_job_id(gi: Any, history_id: str, tool_id: str, inputs: dict[str, Any]) -> str:
+    res = retry_galaxy_call(lambda: gi.tools.run_tool(history_id, tool_id, inputs))
+    jobs = res.get("jobs") or []
+    if not jobs:
+        raise GalaxyRunError(f"Galaxy run_tool returned no job for {tool_id}.")
+    return str(jobs[0]["id"])
+
+
+def _extract_job_outputs(gi: Any, job_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    detail = retry_galaxy_call(lambda: gi.jobs.show_job(job_id, full_details=True))
+    return (detail.get("outputs") or {}), (detail.get("output_collections") or {})
+
+
+def submit_fastp_job(
+    gi: Any,
+    *,
+    history_id: str,
+    fastp_tool_id: str,
+    input_ref_id: str,
+    is_paired_collection: bool,
+) -> str:
+    """Submit iuc/fastp/fastp/1.4.0+galaxy1 QC and adapter trimming job."""
+    inputs: dict[str, Any] = {
+        "output_options|report_html": True,
+        "output_options|report_json": True,
+    }
+    if is_paired_collection:
+        inputs["single_paired|single_paired_selector"] = "paired_collection"
+        inputs["single_paired|paired_input"] = {"src": "hdca", "id": input_ref_id}
+    else:
+        inputs["single_paired|single_paired_selector"] = "single"
+        inputs["single_paired|in1"] = {"src": "hda", "id": input_ref_id}
+    return _run_tool_and_get_job_id(gi, history_id, fastp_tool_id, inputs)
+
+
+def extract_fastp_outputs(
+    gi: Any,
+    *,
+    history_id: str,
+    job_id: str,
+    report_json_path: Path | None = None,
+    report_html_path: Path | None = None,
+) -> tuple[str, bool]:
+    """Return (trimmed_reads_ref_id, is_paired_collection) and download optional QC reports."""
+    outputs, collections = _extract_job_outputs(gi, job_id)
+    if report_json_path and isinstance(outputs.get("report_json"), dict) and outputs["report_json"].get("id"):
+        download_dataset_atomic(gi, history_id, str(outputs["report_json"]["id"]), report_json_path)
+    if report_html_path and isinstance(outputs.get("report_html"), dict) and outputs["report_html"].get("id"):
+        download_dataset_atomic(gi, history_id, str(outputs["report_html"]["id"]), report_html_path)
+    col_info = collections.get("output_paired_coll") or outputs.get("output_paired_coll")
+    if isinstance(col_info, dict) and col_info.get("id"):
+        return str(col_info["id"]), True
+    out1 = outputs.get("out1")
+    if isinstance(out1, dict) and out1.get("id"):
+        return str(out1["id"]), False
+    raise GalaxyRunError(f"fastp job {job_id} exposed neither 'output_paired_coll' nor 'out1'.")
+
+
+def submit_humann_job(
+    gi: Any,
+    *,
+    history_id: str,
+    humann_tool_id: str,
+    reads_hda_id: str,
+    metaphlan_db_id: str,
+    nucleotide_db_id: str,
+    protein_db_id: str,
+    bypass_translated_search: bool = False,
+) -> str:
+    """Submit iuc/humann/humann/3.9+galaxy2 with explicit full DB IDs (avoids DEMO default)."""
+    inputs: dict[str, Any] = {
+        "input_conditional|selector": "raw",
+        "input_conditional|input": {"src": "hda", "id": reads_hda_id},
+        "wf|selector": "bypass_translated_search" if bypass_translated_search else "none",
+        "wf|prescreen|metaphlan_db|selector": "cached",
+        "wf|prescreen|metaphlan_db|cached_db": str(metaphlan_db_id),
+        "wf|nucleotide_search|nucleotide_db|selector": "cached",
+        "wf|nucleotide_search|nucleotide_db|nucleotide_database": str(nucleotide_db_id),
+        "out|output_format": "tsv",
+    }
+    if not bypass_translated_search:
+        inputs["wf|translated_search|protein_db|selector"] = "cached"
+        inputs["wf|translated_search|protein_db|protein_database"] = str(protein_db_id)
+    return _run_tool_and_get_job_id(gi, history_id, humann_tool_id, inputs)
+
+
+def extract_humann_outputs(
+    gi: Any,
+    *,
+    history_id: str,
+    job_id: str,
+    out_prefix: Path,
+) -> dict[str, Path]:
+    """Download HUMAnN 3 gene_families, pathcoverage, and pathabundance TSV tables."""
+    outputs, _ = _extract_job_outputs(gi, job_id)
+    saved: dict[str, Path] = {}
+    for key, suffix in (
+        ("gene_families_tsv", ".genefamilies.tsv"),
+        ("pathcoverage_tsv", ".pathcoverage.tsv"),
+        ("pathabundance_tsv", ".pathabundance.tsv"),
+    ):
+        info = outputs.get(key)
+        if isinstance(info, dict) and info.get("id"):
+            target = Path(f"{out_prefix}{suffix}")
+            download_dataset_atomic(gi, history_id, str(info["id"]), target)
+            saved[key] = target
+    if not saved:
+        raise GalaxyRunError(f"HUMAnN job {job_id} did not expose any TSV outputs.")
+    return saved
+
+
+def submit_megahit_job(
+    gi: Any,
+    *,
+    history_id: str,
+    megahit_tool_id: str,
+    input_ref_id: str,
+    input_r2_id: str | None = None,
+    is_paired_collection: bool = False,
+    min_contig_len: int = 200,
+    min_count: int = 2,
+    k_list: str = "21,29,39,59,79,99,119,141",
+) -> str:
+    """Submit iuc/megahit/megahit assembly job (supports paired HDCA, flat paired, or single)."""
+    inputs: dict[str, Any] = {
+        "k_mer|k_list": k_list,
+        "min_count": int(min_count),
+        "output_section|min_contig_len": int(min_contig_len),
+    }
+    if is_paired_collection:
+        inputs["input_option|choice"] = "paired_collection"
+        inputs["input_option|batchmode|processmode"] = "individual"
+        inputs["input_option|batchmode|pair_input"] = {"src": "hdca", "id": input_ref_id}
+    elif input_r2_id is not None:
+        inputs["input_option|choice"] = "paired"
+        inputs["input_option|fastq_input1"] = {"src": "hda", "id": input_ref_id}
+        inputs["input_option|fastq_input2"] = {"src": "hda", "id": input_r2_id}
+    else:
+        inputs["input_option|choice"] = "single"
+        inputs["input_option|single_input"] = {"src": "hda", "id": input_ref_id}
+    return _run_tool_and_get_job_id(gi, history_id, megahit_tool_id, inputs)
+
+
+def extract_megahit_outputs(
+    gi: Any,
+    *,
+    history_id: str,
+    job_id: str,
+    contigs_path: Path | None = None,
+) -> tuple[str, tuple[str, ...]]:
+    """Return (contigs_hda_id, intermediate_ids) and optionally download final contigs FASTA."""
+    outputs, collections = _extract_job_outputs(gi, job_id)
+    out_info = outputs.get("output")
+    if not isinstance(out_info, dict) or not out_info.get("id"):
+        raise GalaxyRunError(f"MEGAHIT job {job_id} did not expose 'output' contigs FASTA.")
+    contigs_id = str(out_info["id"])
+    if contigs_path is not None:
+        download_dataset_atomic(gi, history_id, contigs_id, contigs_path)
+    inter = collections.get("intermediate_contigs")
+    scratch_ids = (str(inter["id"]),) if isinstance(inter, dict) and inter.get("id") else ()
+    return contigs_id, scratch_ids
+
+
+def submit_quast_job(
+    gi: Any,
+    *,
+    history_id: str,
+    quast_tool_id: str,
+    contigs_hda_id: str,
+    metagenome: bool = True,
+) -> str:
+    """Submit iuc/quast/quast/5.3.0+galaxy3 (MetaQUAST mode by default)."""
+    inputs: dict[str, Any] = {
+        "mode|mode": "individual",
+        "mode|in|custom": "false",
+        "mode|in|inputs": {"src": "hda", "id": contigs_hda_id},
+        "output_files": ["html", "tabular", "summary", "log"],
+    }
+    if metagenome:
+        inputs["assembly|type"] = "metagenome"
+        inputs["assembly|ref|origin"] = "silva"
+    return _run_tool_and_get_job_id(gi, history_id, quast_tool_id, inputs)
+
+
+def extract_quast_outputs(
+    gi: Any,
+    *,
+    history_id: str,
+    job_id: str,
+    tabular_path: Path,
+    html_path: Path | None = None,
+) -> str:
+    """Download MetaQUAST/QUAST tabular report and optional HTML report."""
+    outputs, _ = _extract_job_outputs(gi, job_id)
+    tab_info = outputs.get("report_tabular_meta") or outputs.get("report_tabular")
+    if not isinstance(tab_info, dict) or not tab_info.get("id"):
+        raise GalaxyRunError(f"QUAST job {job_id} did not expose a tabular report.")
+    tab_id = str(tab_info["id"])
+    download_dataset_atomic(gi, history_id, tab_id, tabular_path)
+    html_info = outputs.get("report_html_meta") or outputs.get("report_html")
+    if html_path is not None and isinstance(html_info, dict) and html_info.get("id"):
+        download_dataset_atomic(gi, history_id, str(html_info["id"]), html_path)
+    return tab_id
+
+
+def submit_amrfinderplus_job(
+    gi: Any,
+    *,
+    history_id: str,
+    amrfinder_tool_id: str,
+    contigs_hda_id: str,
+    db_id: str,
+    plus: bool = True,
+) -> str:
+    """Submit iuc/amrfinderplus/amrfinderplus/4.2.7+galaxy0 on nucleotide contigs."""
+    inputs: dict[str, Any] = {
+        "input_option|amrfinder_db_select": str(db_id),
+        "input_option|input_mode|input_select": "nucleotide",
+        "input_option|input_mode|nucleotide_input": {"src": "hda", "id": contigs_hda_id},
+        "options|plus": bool(plus),
+    }
+    return _run_tool_and_get_job_id(gi, history_id, amrfinder_tool_id, inputs)
+
+
+def extract_amrfinderplus_outputs(gi: Any, *, history_id: str, job_id: str, report_path: Path) -> str:
+    """Download AMRFinderPlus tabular report."""
+    outputs, _ = _extract_job_outputs(gi, job_id)
+    info = outputs.get("amrfinderplus_report")
+    if not isinstance(info, dict) or not info.get("id"):
+        raise GalaxyRunError(f"AMRFinderPlus job {job_id} did not expose 'amrfinderplus_report'.")
+    out_id = str(info["id"])
+    download_dataset_atomic(gi, history_id, out_id, report_path)
+    return out_id
+
+
+def submit_abricate_job(
+    gi: Any,
+    *,
+    history_id: str,
+    abricate_tool_id: str,
+    contigs_hda_id: str,
+    db: str = "ncbi",
+    min_dna_id: float = 80.0,
+    min_cov: float = 80.0,
+) -> str:
+    """Submit iuc/abricate/abricate/1.4.0+galaxy1 on assembled contigs."""
+    inputs: dict[str, Any] = {
+        "file_input": {"src": "hda", "id": contigs_hda_id},
+        "adv|db": db,
+        "adv|min_dna_id": str(min_dna_id),
+        "adv|min_cov": str(min_cov),
+    }
+    return _run_tool_and_get_job_id(gi, history_id, abricate_tool_id, inputs)
+
+
+def extract_abricate_outputs(gi: Any, *, history_id: str, job_id: str, report_path: Path) -> str:
+    """Download ABRicate tabular report."""
+    outputs, _ = _extract_job_outputs(gi, job_id)
+    info = outputs.get("report")
+    if not isinstance(info, dict) or not info.get("id"):
+        raise GalaxyRunError(f"ABRicate job {job_id} did not expose 'report'.")
+    out_id = str(info["id"])
+    download_dataset_atomic(gi, history_id, out_id, report_path)
+    return out_id
+
+
+def submit_plasmidfinder_job(
+    gi: Any,
+    *,
+    history_id: str,
+    plasmidfinder_tool_id: str,
+    contigs_hda_id: str,
+    db_id: str,
+) -> str:
+    """Submit iuc/plasmidfinder/plasmidfinder/3.0.3+galaxy1 on assembled contigs."""
+    inputs: dict[str, Any] = {
+        "input|reads|type": "single",
+        "input|reads|input_file": {"src": "hda", "id": contigs_hda_id},
+        "input|database_name": str(db_id),
+    }
+    return _run_tool_and_get_job_id(gi, history_id, plasmidfinder_tool_id, inputs)
+
+
+def extract_plasmidfinder_outputs(gi: Any, *, history_id: str, job_id: str, report_path: Path) -> str:
+    """Download PlasmidFinder tabular result_file."""
+    outputs, _ = _extract_job_outputs(gi, job_id)
+    info = outputs.get("result_file")
+    if not isinstance(info, dict) or not info.get("id"):
+        raise GalaxyRunError(f"PlasmidFinder job {job_id} did not expose 'result_file'.")
+    out_id = str(info["id"])
+    download_dataset_atomic(gi, history_id, out_id, report_path)
+    return out_id
+
+
+def submit_bowtie2_job(
+    gi: Any,
+    *,
+    history_id: str,
+    bowtie2_tool_id: str,
+    contigs_hda_id: str,
+    paired_hdca_id: str,
+) -> str:
+    """Submit devteam/bowtie2/bowtie2/2.5.5+galaxy0 (emits coordinate-sorted BAM directly)."""
+    inputs: dict[str, Any] = {
+        "library|type": "paired_collection",
+        "library|input_1": {"src": "hdca", "id": paired_hdca_id},
+        "reference_genome|source": "history",
+        "reference_genome|own_file": {"src": "hda", "id": contigs_hda_id},
+    }
+    return _run_tool_and_get_job_id(gi, history_id, bowtie2_tool_id, inputs)
+
+
+def submit_jgi_depths_job(
+    gi: Any,
+    *,
+    history_id: str,
+    jgi_tool_id: str,
+    sorted_bam_hda_id: str,
+) -> str:
+    """Submit iuc/metabat2_jgi_summarize_bam_contig_depths/2.18.23+galaxy0."""
+    inputs: dict[str, Any] = {
+        "mode|type": "individual",
+        "mode|bam_indiv_input": {"src": "hda", "id": sorted_bam_hda_id},
+        "mode|use_reference_cond|use_reference": "no",
+    }
+    return _run_tool_and_get_job_id(gi, history_id, jgi_tool_id, inputs)
+
+
+def submit_metabat2_job(
+    gi: Any,
+    *,
+    history_id: str,
+    metabat2_tool_id: str,
+    contigs_hda_id: str,
+    depth_hda_id: str,
+) -> str:
+    """Submit iuc/metabat2/metabat2/2.18.23+galaxy0 producing a 'bins' list collection."""
+    inputs: dict[str, Any] = {
+        "inFile": {"src": "hda", "id": contigs_hda_id},
+        "advanced|base_coverage_depth_cond|base_coverage_depth": "yes",
+        "advanced|base_coverage_depth_cond|abdFile": {"src": "hda", "id": depth_hda_id},
+    }
+    return _run_tool_and_get_job_id(gi, history_id, metabat2_tool_id, inputs)
+
+
+def list_collection_hda_ids(gi: Any, collection_id: str) -> list[str]:
+    """Unwrap dataset collection elements into ordered HDA IDs."""
+    detail = retry_galaxy_call(lambda: gi.dataset_collections.show_dataset_collection(collection_id))
+    return [
+        str((e.get("object") or {})["id"])
+        for e in (detail.get("elements") or [])
+        if (e.get("object") or {}).get("id")
+    ]
+
+
+def submit_checkm2_job(
+    gi: Any,
+    *,
+    history_id: str,
+    checkm2_tool_id: str,
+    bin_hda_ids: list[str],
+    db_id: str = "1.0.2",
+) -> str:
+    """Submit iuc/checkm2/checkm2/1.1.0+galaxy1 (expects multi-dataset HDA values, not bare HDCA)."""
+    if not bin_hda_ids:
+        raise GalaxyRunError("CheckM2 requires at least one metagenomic bin FASTA.")
+    inputs: dict[str, Any] = {
+        "input": {"values": [{"src": "hda", "id": bid} for bid in bin_hda_ids]},
+        "database": str(db_id),
+    }
+    return _run_tool_and_get_job_id(gi, history_id, checkm2_tool_id, inputs)
+
+
+def extract_checkm2_outputs(gi: Any, *, history_id: str, job_id: str, quality_path: Path) -> str:
+    """Download CheckM2 quality_report tabular output."""
+    outputs, _ = _extract_job_outputs(gi, job_id)
+    info = outputs.get("quality")
+    if not isinstance(info, dict) or not info.get("id"):
+        raise GalaxyRunError(f"CheckM2 job {job_id} did not expose 'quality' output.")
+    out_id = str(info["id"])
+    download_dataset_atomic(gi, history_id, out_id, quality_path)
+    return out_id
+
+
+def export_history_rocrate(
+    gi: Any,
+    *,
+    history_id: str,
+    target_zip: Path,
+    include_files: bool = False,
+    timeout_s: float = 300.0,
+) -> Path:
+    """Export a Galaxy history as rocrate.zip via async short-term storage API."""
+    payload = {
+        "model_store_format": "rocrate.zip",
+        "include_files": bool(include_files),
+        "include_deleted": False,
+        "include_hidden": False,
+    }
+    res = retry_galaxy_call(
+        lambda: gi.make_post_request(f"{gi.url}/histories/{history_id}/prepare_store_download", payload=payload)
+    )
+    if not isinstance(res, dict) or not res.get("storage_request_id"):
+        raise GalaxyRunError(f"prepare_store_download did not return storage_request_id: {res}")
+    req_id = str(res["storage_request_id"])
+
+    deadline = time.monotonic() + timeout_s
+    delay = 2.0
+    while True:
+        ready_resp = retry_galaxy_call(lambda: gi.make_get_request(f"{gi.url}/short_term_storage/{req_id}/ready"))
+        if getattr(ready_resp, "status_code", 0) == 200 and ready_resp.json() is True:
+            break
+        if time.monotonic() >= deadline:
+            raise GalaxyRunError(f"Timed out waiting for Galaxy RO-Crate export ({req_id}).")
+        time.sleep(delay)
+        delay = min(15.0, delay * 1.5)
+
+    dl_resp = retry_galaxy_call(lambda: gi.make_get_request(f"{gi.url}/short_term_storage/{req_id}", stream=True))
+    if getattr(dl_resp, "status_code", 0) != 200:
+        raise GalaxyRunError(f"RO-Crate download failed (HTTP {getattr(dl_resp, 'status_code', '?')}).")
+    target_zip.parent.mkdir(parents=True, exist_ok=True)
+    part = target_zip.parent / f".{target_zip.name}.{os.getpid()}.part"
+    try:
+        with part.open("wb") as fh:
+            for chunk in dl_resp.iter_content(chunk_size=1024 * 1024):
+                if chunk:
+                    fh.write(chunk)
+        os.replace(part, target_zip)
+    finally:
+        part.unlink(missing_ok=True)
+    return target_zip
+
+
 def poll_job_until_done(
     gi: Any,
     *,
