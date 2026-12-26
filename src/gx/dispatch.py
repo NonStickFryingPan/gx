@@ -19,7 +19,16 @@ _TOOL_RAM_MODELS: dict[str, tuple[float, float, float, float]] = {
     "kraken2": (1.25, 0.05, 0.5, 109.4),
     "metaphlan": (1.0, 0.25, 2.0, 26.3),
     "humann": (0.85, 0.5, 4.0, 37.1),
+    "fastp": (0.0, 0.5, 1.0, 0.0),
     "megahit": (0.0, 2.5, 1.5, 0.0),
+    "quast": (0.0, 2.0, 2.0, 0.0),
+    "amrfinderplus": (1.0, 0.5, 2.0, 0.4),
+    "abricate": (1.0, 0.3, 1.0, 0.2),
+    "plasmidfinder": (1.0, 0.3, 1.0, 0.2),
+    "bowtie2": (0.0, 2.0, 2.0, 0.0),
+    "jgi_depths": (0.0, 1.0, 1.0, 0.0),
+    "metabat2": (0.0, 3.0, 2.0, 0.0),
+    "checkm2": (1.0, 1.0, 4.0, 8.0),
 }
 _PSI_HIGH_AVG10 = 10.0
 

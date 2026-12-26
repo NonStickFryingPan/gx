@@ -69,14 +69,21 @@ TARGET_TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec("fasterq_dump", "fasterq_dump", "/repos/iuc/sra_tools/fasterq_dump/"),
     ToolSpec("fastp", "fastp", "/repos/iuc/fastp/fastp/"),
     ToolSpec("metaphlan", "metaphlan", "/repos/iuc/metaphlan/metaphlan/", "inputs|db|cached_db", "metaphlan_database_versioned"),
-    ToolSpec("humann", "humann", "/repos/iuc/humann/humann/", "nucleotide_database", "humann_nucleotide_database"),
+    ToolSpec("humann", "humann", "/repos/iuc/humann/humann/", "wf|nucleotide_search|nucleotide_db|nucleotide_database", "humann_nucleotide_database"),
+    ToolSpec("humann_protein", "humann", "/repos/iuc/humann/humann/", "wf|translated_search|protein_db|protein_database", "humann_protein_database"),
     ToolSpec("megahit", "megahit", "/repos/iuc/megahit/megahit/"),
     ToolSpec("metaspades", "metaspades", "/repos/nml/metaspades/metaspades/"),
+    ToolSpec("quast", "quast", "/repos/iuc/quast/quast/"),
+    ToolSpec("amrfinderplus", "amrfinderplus", "/repos/iuc/amrfinderplus/amrfinderplus/", "input_option|amrfinder_db_select", "amrfinderplus_versioned_database"),
+    ToolSpec("abricate", "abricate", "/repos/iuc/abricate/abricate/"),
+    ToolSpec("plasmidfinder", "plasmidfinder", "/repos/iuc/plasmidfinder/plasmidfinder/", "input|database_name", "plasmidfinder_database"),
+    ToolSpec("bowtie2", "bowtie2", "/repos/devteam/bowtie2/bowtie2/"),
+    ToolSpec("jgi_depths", "metabat2_jgi_summarize_bam_contig_depths", "/repos/iuc/metabat2_jgi_summarize_bam_contig_depths/metabat2_jgi_summarize_bam_contig_depths/"),
     ToolSpec("metabat2", "metabat2", "/repos/iuc/metabat2/metabat2/"),
     ToolSpec("maxbin2", "maxbin2", "/repos/mbernt/maxbin2/maxbin2/"),
     ToolSpec("semibin", "semibin", "/repos/iuc/semibin/semibin/"),
     ToolSpec("concoct", "concoct", "/repos/iuc/concoct/concoct/"),
-    ToolSpec("checkm2", "checkm2", "/repos/iuc/checkm2/checkm2/", None, "checkm2"),
+    ToolSpec("checkm2", "checkm2", "/repos/iuc/checkm2/checkm2/", "database", "checkm2"),
 )
 
 # Curated disk footprint baselines (GB) synced to Ben Langmead aws-indexes/k2 (2026-10)
@@ -259,6 +266,25 @@ def enrich_database_entry(
         if disk_gb is None:
             disk_gb = 26.3
             est_ram = 25.0
+    elif tool_name in {"humann", "humann_protein"}:
+        if "demo" in combined:
+            disk_gb, est_ram, alias_base = 0.2, 2.0, "humann-demo" if tool_name == "humann" else "uniref-demo"
+        elif "uniref50" in combined:
+            is_ec = "ec" in combined
+            disk_gb, est_ram = (0.9, 6.0) if is_ec else (12.0, 20.0)
+            alias_base = "uniref50-ec" if is_ec else "uniref50"
+        elif "uniref90" in combined:
+            is_ec = "ec" in combined
+            disk_gb, est_ram = (1.6, 8.0) if is_ec else (35.0, 32.0)
+            alias_base = "uniref90-ec" if is_ec else "uniref90"
+        else:
+            disk_gb, est_ram, alias_base = 30.0, 32.0, "chocophlan-full"
+    elif tool_name == "checkm2":
+        disk_gb, est_ram, alias_base = 8.0, 12.0, "checkm2"
+    elif tool_name == "amrfinderplus":
+        disk_gb, est_ram, alias_base = 0.4, 4.0, "amrfinderplus"
+    elif tool_name == "plasmidfinder":
+        disk_gb, est_ram, alias_base = 0.2, 2.0, "plasmidfinder"
     else:
         for pattern, size_gb, slug in _CURATED_FAMILY_DISK_GB:
             if re.search(rf"(?<![a-z]){re.escape(pattern)}(?![a-z-]|0?8|16)", normalized):
@@ -272,12 +298,7 @@ def enrich_database_entry(
                 cap_val = float(capped.group(1))
                 disk_gb = min(disk_gb, cap_val) if disk_gb else cap_val
 
-        if tool_name == "humann" and disk_gb is None:
-            disk_gb = 45.0
-
         est_ram = round(1.25 * disk_gb + 0.5, 1) if disk_gb is not None else None
-        if tool_name == "humann":
-            est_ram = 32.0
 
     ver_m = (
         _VERSION_RE.search(label)
