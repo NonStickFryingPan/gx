@@ -106,8 +106,21 @@ _CURATED_FAMILY_DISK_GB: tuple[tuple[str, float, str], ...] = (
     ("minikraken2", 8.0, "minikraken2"),
 )
 
+# Curated MetaPhlAn 4 disk (GB) and min RAM (GB) from cmprod1.cibio.unitn.it HEAD
+# and github.com/biobakery/MetaPhlAn wiki (verified 2026-12-26).
+_METAPHLAN_CURATED_SIZES: tuple[tuple[str, float, float, str], ...] = (
+    ("toy", 0.03, 1.0, "mpa-toy"),
+    ("vjan26", 68.0, 30.0, "mpa-vjan26"),
+    ("vjan25", 40.2, 30.0, "mpa-vjan25"),
+    ("vjun23", 26.3, 25.0, "mpa-vjun23"),
+    ("voct22_chocophlansgb_202403", 22.5, 20.0, "mpa-voct22"),
+    ("voct22", 24.4, 20.0, "mpa-voct22"),
+    ("vjan21", 23.6, 15.0, "mpa-vjan21"),
+)
+
 _CAPPED_RE = re.compile(r"capped at\s+(\d+(?:\.\d+)?)\s*GB", re.IGNORECASE)
 _VERSION_RE = re.compile(r"Version:\s*(\d{4}-\d{2}-\d{2})", re.IGNORECASE)
+_MPA_INSTALL_DATE_RE = re.compile(r"-(\d{2})(\d{2})(\d{4})$")
 _READ_LEN_RE = re.compile(r"(?:Read(?:\s+length)?|read_length)[:_\s]+(\d+)", re.IGNORECASE)
 
 
@@ -233,30 +246,38 @@ def enrich_database_entry(
     combined = f"{db_id} {label}".lower()
     normalized = re.sub(r"([a-z])[\s_-]+0?(8|16)(?:gb)?(?![a-z0-9])", r"\1-\2", combined)
     disk_gb: float | None = None
+    est_ram: float | None = None
     alias_base: str | None = None
 
-    for pattern, size_gb, slug in _CURATED_FAMILY_DISK_GB:
-        if re.search(rf"(?<![a-z]){re.escape(pattern)}(?![a-z-]|0?8|16)", normalized):
-            disk_gb = size_gb
-            alias_base = slug
-            break
-
-    if tool_name == "kraken2":
-        capped = _CAPPED_RE.search(label)
-        if capped:
-            cap_val = float(capped.group(1))
-            disk_gb = min(disk_gb, cap_val) if disk_gb else cap_val
-
-    if tool_name == "metaphlan" and disk_gb is None:
-        disk_gb = 22.0
-    elif tool_name == "humann" and disk_gb is None:
-        disk_gb = 45.0
-
-    est_ram = round(1.25 * disk_gb + 0.5, 1) if disk_gb is not None else None
     if tool_name == "metaphlan":
-        est_ram = 22.0
-    elif tool_name == "humann":
-        est_ram = 32.0
+        for pattern, size_gb, ram_gb, slug in _METAPHLAN_CURATED_SIZES:
+            if pattern in combined:
+                disk_gb = size_gb
+                est_ram = ram_gb
+                alias_base = slug
+                break
+        if disk_gb is None:
+            disk_gb = 26.3
+            est_ram = 25.0
+    else:
+        for pattern, size_gb, slug in _CURATED_FAMILY_DISK_GB:
+            if re.search(rf"(?<![a-z]){re.escape(pattern)}(?![a-z-]|0?8|16)", normalized):
+                disk_gb = size_gb
+                alias_base = slug
+                break
+
+        if tool_name == "kraken2":
+            capped = _CAPPED_RE.search(label)
+            if capped:
+                cap_val = float(capped.group(1))
+                disk_gb = min(disk_gb, cap_val) if disk_gb else cap_val
+
+        if tool_name == "humann" and disk_gb is None:
+            disk_gb = 45.0
+
+        est_ram = round(1.25 * disk_gb + 0.5, 1) if disk_gb is not None else None
+        if tool_name == "humann":
+            est_ram = 32.0
 
     ver_m = (
         _VERSION_RE.search(label)
@@ -264,6 +285,11 @@ def enrich_database_entry(
         or re.search(r"\((\d{4}(?:-\d{2})?)\)", label)
     )
     version = ver_m.group(1) if ver_m else None
+    if tool_name == "metaphlan" and version is None:
+        inst_m = _MPA_INSTALL_DATE_RE.search(db_id)
+        if inst_m:
+            dd, mm, yyyy = inst_m.groups()
+            version = f"{yyyy}-{mm}-{dd}"
 
     matching_bracken: list[dict[str, Any]] = []
     if tool_name == "kraken2" and bracken_entries and alias_base:
@@ -454,6 +480,7 @@ def sync_cache(
         "updated_at": now,
         "server_url": server_url,
         "local_kraken2": bool(shutil.which("kraken2")),
+        "local_metaphlan": bool(shutil.which("metaphlan")),
         "dbs": completion_dbs,
         "tools": [{"value": name, "help": tid} for name, tid in sorted(resolved_tools.items())],
         "histories": [{"value": h["history_id"], "help": h["name"]} for h in cached_histories],

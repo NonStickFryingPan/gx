@@ -29,6 +29,12 @@ SERVER_PRESETS: dict[str, str] = {
     "usegalaxy.org.au": "https://usegalaxy.org.au",
 }
 
+FAILOVER_SERVERS: tuple[str, ...] = (
+    "https://usegalaxy.eu",
+    "https://usegalaxy.org",
+    "https://usegalaxy.org.au",
+)
+
 
 class AuthError(RuntimeError):
     """Raised on authentication, config, or credential failure."""
@@ -316,3 +322,69 @@ def get_auth_status(
         email=server_meta.get("email"),
         username=server_meta.get("username"),
     )
+
+
+def probe_server_health(server_url: str, *, timeout: float = 5.0) -> tuple[bool, str | None]:
+    """Check GET /api/version with strict JSON validation (usegalaxy.org returns 200 HTML on non-/api/ paths)."""
+    import requests
+
+    url = f"{normalize_server_url(server_url)}/api/version"
+    try:
+        resp = requests.get(url, timeout=timeout)
+    except requests.RequestException as exc:
+        return False, str(exc)
+    if resp.status_code != 200:
+        return False, f"HTTP {resp.status_code}"
+    try:
+        payload = resp.json()
+    except ValueError:
+        return False, "Non-JSON response"
+    if not isinstance(payload, dict) or not payload.get("version_major"):
+        return False, "Missing version_major in /api/version"
+    return True, str(payload["version_major"])
+
+
+def select_healthy_server(
+    primary_url: str,
+    *,
+    fallback_urls: tuple[str, ...] = FAILOVER_SERVERS,
+    tool_name: str | None = None,
+    db_arg: str | None = None,
+    require_auth: bool = False,
+    require_bracken: bool = False,
+    paths: GxPaths | None = None,
+    health_fn: Callable[[str], tuple[bool, str | None]] = probe_server_health,
+) -> tuple[str, str | None]:
+    """Pick primary server if healthy, or fail over to a healthy backup server with DB/auth parity."""
+    from gx.cache import resolve_db_identifier
+
+    paths = paths or get_paths()
+    primary = normalize_server_url(primary_url)
+    primary_ok, primary_info = health_fn(primary)
+    if primary_ok:
+        return primary, None
+
+    candidates = [normalize_server_url(u) for u in fallback_urls if normalize_server_url(u) != primary]
+    skipped: list[str] = []
+    for cand in candidates:
+        ok, info = health_fn(cand)
+        if not ok:
+            skipped.append(f"{cand} ({info})")
+            continue
+        if require_auth:
+            key, _ = load_api_key(cand, paths=paths)
+            if not key:
+                skipped.append(f"{cand} (no credentials)")
+                continue
+        if tool_name and db_arg:
+            entry = resolve_db_identifier(db_arg, tool_name, server=cand, paths=paths)
+            if entry is None:
+                skipped.append(f"{cand} (missing DB {db_arg!r})")
+                continue
+            if require_bracken and not entry.get("bracken_matches"):
+                skipped.append(f"{cand} (no Bracken match for {db_arg!r})")
+                continue
+        return cand, f"Primary {primary} unavailable ({primary_info}); failing over to {cand}."
+
+    detail = f" Backups checked: {', '.join(skipped)}." if skipped else ""
+    return primary, f"Primary {primary} unavailable ({primary_info}); no suitable backup found.{detail}"
