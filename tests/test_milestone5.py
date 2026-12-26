@@ -366,7 +366,8 @@ def test_cli_metaphlan_multicall_smart_tab_and_pipe_stdout(
     with pytest.raises(SystemExit) as help_exc:
         cli.main()
     assert help_exc.value.code == 0
-    assert "Usage: gx-metaphlan [OPTIONS]" in capsys.readouterr().out
+    import re as _re
+    assert "Usage: gx-metaphlan [OPTIONS]" in _re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().out)
 
     # 2. _SmartCommand hides --nproc/--ram/--local-db in cloud mode for metaphlan
     root_cmd = get_command(cli.app)

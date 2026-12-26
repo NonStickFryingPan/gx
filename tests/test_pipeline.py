@@ -349,9 +349,10 @@ def test_cli_pipeline_subcommands_dry_run_and_multicall(
         assert "Plan" in res.output
 
     # Verify multicall `--help` banners for all new pipeline binaries
+    import re as _re
     for binary in ("gx-fastp", "gx-humann", "gx-megahit", "gx-quast", "gx-amr", "gx-mag"):
         monkeypatch.setattr(sys, "argv", [f"/usr/local/bin/{binary}", "--help"])
         with pytest.raises(SystemExit) as exc:
             cli.main()
         assert exc.value.code == 0
-        assert f"Usage: {binary} [OPTIONS]" in capsys.readouterr().out
+        assert f"Usage: {binary} [OPTIONS]" in _re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().out)

@@ -644,7 +644,8 @@ def test_ux_polish_regressions(
     with pytest.raises(SystemExit) as help_exc:
         cli.main()
     assert help_exc.value.code == 0
-    help_out = capsys.readouterr().out
+    import re as _re
+    help_out = _re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().out)
     assert "Usage: gx-kraken2 [OPTIONS]" in help_out and "gx-kraken2 kraken2" not in help_out
 
     # 2. `gx auth config --purge-policy` updates and rejects invalid values
