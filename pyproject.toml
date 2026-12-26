@@ -26,6 +26,7 @@ dev = ["pytest>=8.0", "hypothesis>=6.0"]
 [project.scripts]
 gx = "gx.cli:main"
 gx-kraken2 = "gx.cli:main"
+gx-metaphlan = "gx.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

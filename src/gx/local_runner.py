@@ -163,26 +163,31 @@ def write_summary_tsv(summary: Kraken2Summary, out_path: Path) -> None:
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def render_kraken2_summary(summary: Kraken2Summary, *, sample_label: str = "") -> None:
+def render_kraken2_summary(
+    summary: Kraken2Summary,
+    *,
+    sample_label: str = "",
+    console: Any | None = None,
+) -> None:
     """Render Kraken2 classification and alpha-diversity summary via rich."""
     from rich.console import Console
     from rich.table import Table
 
-    console = Console()
+    con = console if console is not None else Console()
     header = f"Kraken2 Summary ({sample_label})" if sample_label else "Kraken2 Summary"
-    console.print(
+    con.print(
         f"\n[bold]{header}[/bold] | Total: {summary.total_reads:,} | "
         f"Classified: [green]{summary.classified_pct:.2f}%[/green] ({summary.classified_reads:,}) | "
         f"Unclassified: {summary.unclassified_pct:.2f}% | "
         f"Richness (S): {summary.species_richness} | Shannon H': {summary.shannon_index:.3f} | Simpson 1-D: {summary.simpson_index:.3f}"
     )
     if summary.high_unclassified_warning:
-        console.print(
+        con.print(
             "[yellow]Diagnostic Warning:[/yellow] >50% reads unclassified. Check database scope (e.g., Standard vs Viral) or host DNA."
         )
 
     if not summary.top_species:
-        console.print("[yellow]No species-level hits reported.[/yellow]")
+        con.print("[yellow]No species-level hits reported.[/yellow]")
         return
 
     table = Table()
@@ -192,7 +197,7 @@ def render_kraken2_summary(summary: Kraken2Summary, *, sample_label: str = "") -
     table.add_column("Species")
     for sp in summary.top_species:
         table.add_row(f"{sp.pct:.2f}%", f"{sp.clade_reads:,}", str(sp.taxid), sp.name)
-    console.print(table)
+    con.print(table)
 
 
 def run_local_kraken2(
@@ -249,3 +254,189 @@ def run_local_kraken2(
     res = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if res.returncode != 0:
         raise RuntimeError(f"Local kraken2 failed (exit {res.returncode}): {res.stderr.strip()[:400]}")
+
+
+@dataclass(frozen=True)
+class MetaphlanTaxon:
+    """One taxon row from a MetaPhlAn 4 relative-abundance profile."""
+
+    clade_name: str
+    ncbi_tax_id: str
+    relative_abundance: float
+    name: str
+    rank: str
+
+
+@dataclass(frozen=True)
+class MetaphlanSummary:
+    """Parsed summary metrics and top species/SGBs from a MetaPhlAn 4 profile."""
+
+    classified_pct: float
+    unclassified_pct: float
+    species_richness: int
+    shannon_index: float
+    simpson_index: float
+    top_species: tuple[MetaphlanTaxon, ...]
+    high_unclassified_warning: bool
+
+
+def parse_metaphlan_profile(profile_path: Path, *, top_n: int | None = 10) -> MetaphlanSummary:
+    """Parse a MetaPhlAn 4 TSV profile and compute species alpha diversity (excludes SGB double-counting)."""
+    if not profile_path.exists():
+        raise FileNotFoundError(f"MetaPhlAn profile not found: {profile_path}")
+    if top_n is not None and top_n < 0:
+        raise ValueError("top_n must be non-negative or None.")
+
+    unclassified_pct = 0.0
+    species: list[MetaphlanTaxon] = []
+    sgbs: list[MetaphlanTaxon] = []
+
+    for raw_line in profile_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parts = raw_line.split("\t")
+        if len(parts) < 3:
+            continue
+        clade = parts[0].strip()
+        taxid = parts[1].strip()
+        try:
+            rel_ab = float(parts[2].strip())
+        except ValueError:
+            continue
+        if not math.isfinite(rel_ab) or rel_ab < 0.0:
+            continue
+        if clade.upper() == "UNCLASSIFIED":
+            unclassified_pct = rel_ab
+            continue
+        if rel_ab <= 0.0:
+            continue
+        leaf = clade.rsplit("|", 1)[-1].strip()
+        if leaf.startswith("s__"):
+            species.append(MetaphlanTaxon(clade, taxid, rel_ab, leaf[3:].replace("_", " "), "S"))
+        elif leaf.startswith("t__"):
+            sgbs.append(MetaphlanTaxon(clade, taxid, rel_ab, leaf[3:].replace("_", " "), "T"))
+
+    target_rows = species if species else sgbs
+    target_rows.sort(key=lambda e: e.relative_abundance, reverse=True)
+    ab_total = sum(e.relative_abundance for e in target_rows)
+    if unclassified_pct > 0.0:
+        classified_pct = max(0.0, 100.0 - unclassified_pct)
+    else:
+        classified_pct = min(100.0, ab_total)
+        unclassified_pct = max(0.0, 100.0 - classified_pct)
+
+    shannon = 0.0
+    simpson = 0.0
+    if ab_total > 0.0:
+        sum_sq = 0.0
+        for e in target_rows:
+            p = e.relative_abundance / ab_total
+            shannon -= p * math.log(p)
+            sum_sq += p * p
+        shannon = 0.0 if shannon <= 0.0 else shannon
+        simpson = 0.0 if (1.0 - sum_sq) <= 0.0 else (1.0 - sum_sq)
+
+    sp_slice = target_rows if top_n is None else target_rows[:top_n]
+    return MetaphlanSummary(
+        classified_pct=round(classified_pct, 2),
+        unclassified_pct=round(unclassified_pct, 2),
+        species_richness=len(target_rows),
+        shannon_index=round(shannon, 4),
+        simpson_index=round(simpson, 4),
+        top_species=tuple(sp_slice),
+        high_unclassified_warning=unclassified_pct > 50.0,
+    )
+
+
+def write_metaphlan_summary_tsv(summary: MetaphlanSummary, out_path: Path) -> None:
+    """Write a compact species summary TSV alongside the raw MetaPhlAn profile."""
+    lines = ["rank\tncbi_tax_id\tname\trelative_abundance"]
+    for sp in summary.top_species:
+        lines.append(f"{sp.rank}\t{sp.ncbi_tax_id}\t{sp.name}\t{sp.relative_abundance:.5f}")
+    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def render_metaphlan_summary(
+    summary: MetaphlanSummary,
+    *,
+    sample_label: str = "",
+    console: Any | None = None,
+) -> None:
+    """Render MetaPhlAn 4 profile and alpha-diversity summary via rich."""
+    from rich.console import Console
+    from rich.table import Table
+
+    con = console if console is not None else Console()
+    header = f"MetaPhlAn Summary ({sample_label})" if sample_label else "MetaPhlAn Summary"
+    con.print(
+        f"\n[bold]{header}[/bold] | Classified: [green]{summary.classified_pct:.2f}%[/green] | "
+        f"Unclassified: {summary.unclassified_pct:.2f}% | "
+        f"Richness (S): {summary.species_richness} | Shannon H': {summary.shannon_index:.3f} | Simpson 1-D: {summary.simpson_index:.3f}"
+    )
+    if summary.high_unclassified_warning:
+        con.print(
+            "[yellow]Diagnostic Warning:[/yellow] >50% unclassified. Check read length, sequencing depth, or database version."
+        )
+    if not summary.top_species:
+        con.print("[yellow]No species-level hits reported.[/yellow]")
+        return
+
+    table = Table()
+    table.add_column("Rel. Abund.", justify="right", style="cyan")
+    table.add_column("Rank", justify="center")
+    table.add_column("NCBI TaxID", justify="right")
+    table.add_column("Species / SGB")
+    for sp in summary.top_species:
+        table.add_row(f"{sp.relative_abundance:.3f}%", sp.rank, sp.ncbi_tax_id or "-", sp.name)
+    con.print(table)
+
+
+def run_local_metaphlan(
+    metaphlan_bin: str,
+    *,
+    r1: Path,
+    r2: Path | None,
+    output_path: Path,
+    db_dir: Path | None = None,
+    index: str | None = None,
+    nproc: int = 2,
+    analysis_type: str = "rel_ab",
+    tax_lev: str = "a",
+    read_min_len: int = 70,
+    bt2_ps: str = "very-sensitive",
+    skip_unclassified: bool = False,
+) -> None:
+    """Execute local MetaPhlAn 4 binary when local hardware fits or --force-local is set."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    input_arg = f"{r1},{r2}" if r2 is not None else str(r1)
+    mapout = output_path.with_suffix(".bowtie2.bz2")
+    cmd = [
+        metaphlan_bin,
+        input_arg,
+        "--input_type",
+        "fastq",
+        "--nproc",
+        str(max(1, nproc)),
+        "--read_min_len",
+        str(read_min_len),
+        "--bt2_ps",
+        bt2_ps,
+        "-t",
+        analysis_type,
+        "--tax_lev",
+        tax_lev,
+        "--mapout",
+        str(mapout),
+        "-o",
+        str(output_path),
+    ]
+    if db_dir is not None:
+        cmd.extend(["--db_dir", str(db_dir)])
+    if index:
+        cmd.extend(["-x", index])
+    if skip_unclassified:
+        cmd.append("--skip_unclassified_estimation")
+    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        raise RuntimeError(f"Local metaphlan failed (exit {res.returncode}): {res.stderr.strip()[:400]}")

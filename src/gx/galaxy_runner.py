@@ -77,6 +77,7 @@ def submit_kraken2_job(
     min_base_quality: int = 0,
     minimum_hit_groups: int = 2,
     quick: bool = False,
+    split_reads: bool = False,
     use_mpa_style: bool = False,
     report_zero_counts: bool = False,
     report_minimizer_data: bool = False,
@@ -89,7 +90,7 @@ def submit_kraken2_job(
         "min_base_quality": int(min_base_quality),
         "minimum_hit_groups": int(minimum_hit_groups),
         "quick": bool(quick),
-        "split_reads": False,
+        "split_reads": bool(split_reads),
         "report|create_report": "true",
         "report|use_mpa_style": bool(use_mpa_style),
         "report|report_zero_counts": bool(report_zero_counts),
@@ -108,6 +109,68 @@ def submit_kraken2_job(
     return str(jobs[0]["id"])
 
 
+def submit_metaphlan_job(
+    gi: Any,
+    *,
+    history_id: str,
+    metaphlan_tool_id: str,
+    db_id: str,
+    input_ref_id: str,
+    input_r2_id: str | None = None,
+    is_paired_collection: bool = False,
+    sample_id: str = "Metaphlan_Analysis",
+    analysis_type: str = "rel_ab",
+    tax_lev: str = "a",
+    read_type: str = "short",
+    read_min_len: int = 70,
+    bt2_ps: str = "very-sensitive",
+    min_mapq_val: int = 5,
+    stat: str = "tavg_g",
+    stat_q: float = 0.2,
+    profile_vsc: bool = False,
+    skip_unclassified: bool = False,
+) -> str:
+    """Submit iuc/metaphlan/metaphlan/4.3+galaxy0 job; always passes cached_db explicitly."""
+    inputs: dict[str, Any] = {
+        "inputs|in|selector": "raw",
+        "inputs|in|read_min_len": int(read_min_len),
+        "inputs|in|read_type|selector": read_type,
+        "inputs|db|db_selector": "cached",
+        "inputs|db|cached_db": str(db_id),
+        "inputs|db|viral_analysis|profile_vsc": "--profile_vsc" if profile_vsc else "",
+        "analysis|analysis_type|t": analysis_type,
+        "analysis|stat": stat,
+        "analysis|stat_q": str(stat_q),
+        "out|sample_id": sample_id,
+        "out|skip_unclassified_estimation": bool(skip_unclassified),
+    }
+    if is_paired_collection:
+        inputs["inputs|in|raw_in|selector"] = "paired_collection"
+        inputs["inputs|in|raw_in|in"] = {"src": "hdca", "id": input_ref_id}
+    elif input_r2_id is not None:
+        inputs["inputs|in|raw_in|selector"] = "paired"
+        inputs["inputs|in|raw_in|in_f"] = {"src": "hda", "id": input_ref_id}
+        inputs["inputs|in|raw_in|in_r"] = {"src": "hda", "id": input_r2_id}
+    else:
+        inputs["inputs|in|raw_in|selector"] = "single"
+        inputs["inputs|in|raw_in|in"] = {"src": "hda", "id": input_ref_id}
+
+    if read_type == "short":
+        inputs["inputs|in|read_type|mapping|bt2_ps"] = bt2_ps
+        inputs["inputs|in|read_type|mapping|min_mapq_val"] = int(min_mapq_val)
+    elif read_type == "long":
+        inputs["inputs|in|read_type|mapping|min_mapq_val"] = int(min_mapq_val)
+
+    if analysis_type in {"rel_ab", "rel_ab_w_read_stats"}:
+        inputs["analysis|analysis_type|tax_lev|tax_lev"] = tax_lev
+
+    res = retry_galaxy_call(lambda: gi.tools.run_tool(history_id, metaphlan_tool_id, inputs))
+    jobs = res.get("jobs") or []
+    if not jobs:
+        raise GalaxyRunError(f"Galaxy run_tool returned no job for {metaphlan_tool_id}.")
+    return str(jobs[0]["id"])
+
+
 def poll_job_until_done(
     gi: Any,
     *,
@@ -117,6 +180,7 @@ def poll_job_until_done(
     server_url: str,
     paths: GxPaths,
     update_run_record: bool = True,
+    command_label: str = "gx kraken2",
 ) -> dict[str, Any]:
     """Poll Galaxy job with adaptive backoff and clean Ctrl+C detach."""
     from rich.console import Console
@@ -137,7 +201,7 @@ def poll_job_until_done(
                 st = str(job.get("state", "unknown"))
                 if st != last_state:
                     if update_run_record:
-                        state.record_run(paths.state_db, run_id, "gx kraken2", server_url, status=st, history_id=history_id, job_id=job_id)
+                        state.record_run(paths.state_db, run_id, command_label, server_url, status=st, history_id=history_id, job_id=job_id)
                     last_state = st
                     if st == "running":
                         delay = 5.0
@@ -200,7 +264,7 @@ def poll_job_until_done(
                     delay = min(30.0, delay * 1.6)
     except KeyboardInterrupt:
         if update_run_record:
-            state.record_run(paths.state_db, run_id, "gx kraken2", server_url, status=last_state or "detached", history_id=history_id, job_id=job_id)
+            state.record_run(paths.state_db, run_id, command_label, server_url, status=last_state or "detached", history_id=history_id, job_id=job_id)
         console.print(
             f"\n[yellow]Detached cleanly.[/yellow] Remote job stays running ({server_url}/histories/view?id={history_id}).\n"
             f"Check live progress with [bold]gx status --live[/bold] or reconnect via [bold]gx attach {run_id}[/bold]"
@@ -313,6 +377,91 @@ def extract_bracken_output(gi: Any, *, history_id: str, job_id: str, target_path
     return out_id
 
 
+def _expand_split_target(template: str, mate: str | None) -> Path:
+    """Expand native Kraken2 '#' placeholder into _1/_2 paths (or suffix when absent)."""
+    if "#" in template:
+        return Path(template.replace("#", f"_{mate}" if mate else ""))
+    if mate is None:
+        return Path(template)
+    p = Path(template)
+    suffixes = "".join(p.suffixes)
+    stem = p.name[: -len(suffixes)] if suffixes else p.name
+    return p.parent / f"{stem}_{mate}{suffixes}"
+
+
+def extract_split_reads_outputs(
+    gi: Any,
+    *,
+    history_id: str,
+    job_id: str,
+    is_paired: bool,
+    classified_out: str | None = None,
+    unclassified_out: str | None = None,
+) -> list[Path]:
+    """Download iuc/kraken2 split_reads FASTQ/FASTA outputs for single or paired runs."""
+    if not classified_out and not unclassified_out:
+        return []
+    detail = retry_galaxy_call(lambda: gi.jobs.show_job(job_id, full_details=True))
+    outputs = detail.get("outputs") or {}
+    collections = detail.get("output_collections") or {}
+    saved: list[Path] = []
+
+    specs = (
+        ("classified", classified_out, "classified_out_s", "out_classified_paired"),
+        ("unclassified", unclassified_out, "unclassified_out_s", "out_unclassified_paired"),
+    )
+    for label, template, single_key, paired_key in specs:
+        if not template:
+            continue
+        if not is_paired:
+            info = outputs.get(single_key)
+            if not isinstance(info, dict) or not info.get("id"):
+                raise GalaxyRunError(f"Galaxy job {job_id} did not expose {single_key!r} ({label} reads).")
+            target = _expand_split_target(template, None)
+            download_dataset_atomic(gi, history_id, str(info["id"]), target)
+            saved.append(target)
+        else:
+            col_info = collections.get(paired_key) or outputs.get(paired_key)
+            if not isinstance(col_info, dict) or not col_info.get("id"):
+                raise GalaxyRunError(f"Galaxy job {job_id} did not expose {paired_key!r} ({label} paired reads).")
+            col_detail = retry_galaxy_call(lambda _cid=str(col_info["id"]): gi.dataset_collections.show_dataset_collection(_cid))
+            elem_map = {
+                str(e.get("element_identifier")): str((e.get("object") or {}).get("id"))
+                for e in (col_detail.get("elements") or [])
+                if (e.get("object") or {}).get("id")
+            }
+            for elem_key, mate in (("forward", "1"), ("reverse", "2")):
+                if elem_key not in elem_map:
+                    raise GalaxyRunError(f"Paired collection {paired_key!r} missing {elem_key!r} element.")
+                target = _expand_split_target(template, mate)
+                download_dataset_atomic(gi, history_id, elem_map[elem_key], target)
+                saved.append(target)
+    return saved
+
+
+def extract_metaphlan_output(
+    gi: Any,
+    *,
+    history_id: str,
+    job_id: str,
+    target_path: Path,
+) -> tuple[str, tuple[str, ...]]:
+    """Download MetaPhlAn profile TSV and return (output_hda_id, scratch_hda_ids for cleanup)."""
+    detail = retry_galaxy_call(lambda: gi.jobs.show_job(job_id, full_details=True))
+    outputs = detail.get("outputs") or {}
+    out_info = outputs.get("output_file") or outputs.get("biom_output_file")
+    if not isinstance(out_info, dict) or not out_info.get("id"):
+        raise GalaxyRunError(f"MetaPhlAn job {job_id} did not expose 'output_file'.")
+    out_id = str(out_info["id"])
+    download_dataset_atomic(gi, history_id, out_id, target_path)
+    scratch_ids = tuple(
+        str(outputs[k]["id"])
+        for k in ("sam_output_file", "mapout")
+        if isinstance(outputs.get(k), dict) and outputs[k].get("id")
+    )
+    return out_id, scratch_ids
+
+
 def handle_cleanup_consent(
     gi: Any,
     *,
@@ -323,19 +472,33 @@ def handle_cleanup_consent(
     purge_flag: bool | None,
     no_interactive: bool = False,
     paths: GxPaths | None = None,
+    extra_dataset_ids: tuple[str, ...] = (),
+    label: str = "Per-read classification file",
 ) -> str:
     """Enforce consent-gated purge=True policy ('Yes', 'No', 'Don't ask again', 'Remind later')."""
-    if not per_read_id:
+    target_ids: list[str] = []
+    if per_read_id:
+        target_ids.append(per_read_id)
+    for eid in extra_dataset_ids:
+        if eid and eid not in target_ids:
+            target_ids.append(eid)
+    if not target_ids:
         return "nothing_to_purge"
 
     paths = paths or get_paths()
     config = load_config(paths)
     policy = str(config.get("purge_policy", "ask"))
 
-    ds = retry_galaxy_call(lambda: gi.histories.show_dataset(history_id, per_read_id))
-    if ds.get("deleted") or ds.get("purged"):
+    live_ids: list[str] = []
+    size_bytes = 0
+    for tid in target_ids:
+        ds = retry_galaxy_call(lambda _tid=tid: gi.histories.show_dataset(history_id, _tid))
+        if ds.get("deleted") or ds.get("purged"):
+            continue
+        live_ids.append(tid)
+        size_bytes += int(ds.get("file_size") or 0)
+    if not live_ids:
         return "already_purged"
-    size_bytes = int(ds.get("file_size") or 0)
     size_gb = size_bytes / (1024**3)
     user = retry_galaxy_call(gi.users.get_current_user)
     quota_pct = user.get("quota_percent")
@@ -359,7 +522,7 @@ def handle_cleanup_consent(
 
         prompted = True
         console.print(
-            f"\n[bold]Remote Cleanup[/bold]: Per-read classification file uses [cyan]{size_gb:.2f} GB[/cyan]{quota_note}."
+            f"\n[bold]Remote Cleanup[/bold]: {label} uses [cyan]{size_gb:.2f} GB[/cyan]{quota_note}."
         )
         console.print("  [1] Yes, purge now (Recommended)")
         console.print("  [2] No, keep in Galaxy history")
@@ -385,7 +548,7 @@ def handle_cleanup_consent(
                     paths.state_db,
                     run_id,
                     server_url,
-                    f"Purge {size_gb:.2f} GB remote classification output in history {history_id}",
+                    f"Purge {size_gb:.2f} GB remote output in history {history_id}",
                     history_id=history_id,
                 )
                 break
@@ -397,7 +560,8 @@ def handle_cleanup_consent(
         )
 
     if decision == "purge":
-        retry_galaxy_call(lambda: gi.histories.delete_dataset(history_id, per_read_id, purge=True))
+        for tid in live_ids:
+            retry_galaxy_call(lambda _tid=tid: gi.histories.delete_dataset(history_id, _tid, purge=True))
         console.print(f"[green]Purged {size_gb:.2f} GB from Galaxy history {history_id}.[/green]")
         return "purged"
     if decision == "remind":
