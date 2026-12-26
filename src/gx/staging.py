@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bz2
 import gzip
 import hashlib
 import os
@@ -32,6 +33,27 @@ class FastqPreflight:
     phred_scale: str
     first_read_id: str
     size_bytes: int
+    seq_format: str = "fastq"
+    compression: str = "none"
+
+
+def detect_seq_compression(path: Path) -> str:
+    """Detect gzip, bzip2, or uncompressed input via leading magic bytes."""
+    with path.open("rb") as fh:
+        magic = fh.read(4)
+    if magic.startswith(b"\x1f\x8b"):
+        return "gzip"
+    if magic.startswith(b"BZh"):
+        return "bzip2"
+    return "none"
+
+
+def _open_seq_text(path: Path, compression: str):
+    if compression == "gzip":
+        return gzip.open(path, "rt", encoding="ascii", errors="strict")
+    if compression == "bzip2":
+        return bz2.open(path, "rt", encoding="ascii", errors="strict")
+    return open(path, "rt", encoding="ascii", errors="strict")
 
 
 def _normalize_read_id(header: str) -> str:
@@ -46,79 +68,137 @@ def _normalize_read_id(header: str) -> str:
 
 
 def preflight_fastq(path: Path, *, max_reads: int = 500) -> FastqPreflight:
-    """Stream up to max_reads from a .fastq/.fq(.gz) file in <0.5 s without full decompression."""
+    """Stream up to max_reads from FASTQ/FASTA (plain, .gz, or .bz2) via magic-byte detection."""
     if not path.is_file():
-        raise StagingError(f"FASTQ file not found: {path}")
+        raise StagingError(f"FASTQ/FASTA file not found: {path}")
     size = path.stat().st_size
     if size == 0:
-        raise StagingError(f"FASTQ file is empty: {path}")
+        raise StagingError(f"FASTQ/FASTA file is empty: {path}")
 
-    is_gz = path.name.lower().endswith(".gz")
-    opener = gzip.open if is_gz else open
+    try:
+        compression = detect_seq_compression(path)
+    except OSError as exc:
+        raise StagingError(f"Unreadable input file {path.name}: {exc}") from exc
+
+    lower_name = path.name.lower()
+    if lower_name.endswith(".gz") and compression != "gzip":
+        raise StagingError(f"Corrupt or non-gzip file with .gz extension: {path.name}")
+    if lower_name.endswith(".bz2") and compression != "bzip2":
+        raise StagingError(f"Corrupt or non-bzip2 file with .bz2 extension: {path.name}")
+
     lengths: list[int] = []
     max_qual = 0
     first_id = ""
+    seq_format = "fastq"
 
     try:
-        with opener(path, "rt", encoding="ascii", errors="strict") as fh:  # type: ignore[call-overload]
-            for idx in range(max_reads):
-                h = fh.readline()
-                if not h:
-                    break
-                seq = fh.readline()
-                plus = fh.readline()
-                qual = fh.readline()
-                if not (seq and plus and qual):
-                    raise StagingError(f"Truncated FASTQ record at read #{idx + 1} in {path.name}")
-                h = h.rstrip("\r\n")
-                seq = seq.rstrip("\r\n")
-                plus = plus.rstrip("\r\n")
-                qual = qual.rstrip("\r\n")
-                if not h.startswith("@") or not plus.startswith("+"):
-                    raise StagingError(f"Invalid FASTQ format at read #{idx + 1} in {path.name}")
-                if not seq or any(ch.isspace() for ch in seq):
-                    raise StagingError(f"Invalid whitespace or empty sequence at read #{idx + 1} in {path.name}")
-                if len(seq) != len(qual):
-                    raise StagingError(f"Sequence/quality length mismatch at read #{idx + 1} in {path.name}")
-                for ch in qual:
-                    code = ord(ch)
-                    if code < 33 or code > 126:
-                        raise StagingError(f"Invalid quality ASCII {code} at read #{idx + 1} in {path.name}")
-                    if code > max_qual:
-                        max_qual = code
-                if idx == 0:
-                    first_id = _normalize_read_id(h)
-                lengths.append(len(seq))
+        with _open_seq_text(path, compression) as fh:
+            first_line = fh.readline()
+            while first_line and not first_line.strip():
+                first_line = fh.readline()
+            if not first_line:
+                raise StagingError(f"No sequence records found in {path.name}")
+
+            if first_line.startswith(">"):
+                seq_format = "fasta"
+                cur_header = first_line.rstrip("\r\n")
+                cur_len = 0
+                for raw in fh:
+                    line = raw.rstrip("\r\n")
+                    if not line:
+                        continue
+                    if line.startswith(">"):
+                        if cur_len == 0:
+                            raise StagingError(f"Empty FASTA sequence at record #{len(lengths) + 1} in {path.name}")
+                        if not first_id:
+                            first_id = _normalize_read_id(cur_header)
+                        lengths.append(cur_len)
+                        if len(lengths) >= max_reads:
+                            cur_header = ""
+                            cur_len = 0
+                            break
+                        cur_header = line
+                        cur_len = 0
+                    else:
+                        if any(ch.isspace() for ch in line):
+                            raise StagingError(f"Invalid whitespace inside FASTA sequence #{len(lengths) + 1} in {path.name}")
+                        cur_len += len(line)
+                if cur_header:
+                    if cur_len == 0:
+                        raise StagingError(f"Empty FASTA sequence at record #{len(lengths) + 1} in {path.name}")
+                    if not first_id:
+                        first_id = _normalize_read_id(cur_header)
+                    lengths.append(cur_len)
+            elif first_line.startswith("@"):
+                seq_format = "fastq"
+                for idx in range(max_reads):
+                    h = first_line if idx == 0 else fh.readline()
+                    if not h:
+                        break
+                    seq = fh.readline()
+                    plus = fh.readline()
+                    qual = fh.readline()
+                    if not (seq and plus and qual):
+                        raise StagingError(f"Truncated FASTQ record at read #{idx + 1} in {path.name}")
+                    h = h.rstrip("\r\n")
+                    seq = seq.rstrip("\r\n")
+                    plus = plus.rstrip("\r\n")
+                    qual = qual.rstrip("\r\n")
+                    if not h.startswith("@") or not plus.startswith("+"):
+                        raise StagingError(f"Invalid FASTQ format at read #{idx + 1} in {path.name}")
+                    if not seq or any(ch.isspace() for ch in seq):
+                        raise StagingError(f"Invalid whitespace or empty sequence at read #{idx + 1} in {path.name}")
+                    if len(seq) != len(qual):
+                        raise StagingError(f"Sequence/quality length mismatch at read #{idx + 1} in {path.name}")
+                    for ch in qual:
+                        code = ord(ch)
+                        if code < 33 or code > 126:
+                            raise StagingError(f"Invalid quality ASCII {code} at read #{idx + 1} in {path.name}")
+                        if code > max_qual:
+                            max_qual = code
+                    if idx == 0:
+                        first_id = _normalize_read_id(h)
+                    lengths.append(len(seq))
+            else:
+                raise StagingError(
+                    f"Invalid sequence format in {path.name}: expected FASTQ ('@') or FASTA ('>')."
+                )
     except (OSError, UnicodeDecodeError, EOFError) as exc:
-        raise StagingError(f"Corrupt or unreadable FASTQ {path.name}: {exc}") from exc
+        raise StagingError(f"Corrupt or unreadable {seq_format.upper()} {path.name}: {exc}") from exc
 
     if not lengths:
-        raise StagingError(f"No FASTQ reads found in {path.name}")
+        raise StagingError(f"No sequence records found in {path.name}")
 
     modal_len = max(set(lengths), key=lengths.count)
-    phred = "Phred+64" if max_qual > 76 else "Phred+33"
+    phred = "N/A" if seq_format == "fasta" else ("Phred+64" if max_qual > 76 else "Phred+33")
     return FastqPreflight(
         path=path,
-        compressed=is_gz,
+        compressed=compression != "none",
         read_count_sampled=len(lengths),
         modal_read_len=modal_len,
         phred_scale=phred,
         first_read_id=first_id,
         size_bytes=size,
+        seq_format=seq_format,
+        compression=compression,
     )
 
 
 def validate_paired_fastqs(r1: Path, r2: Path | None) -> tuple[FastqPreflight, FastqPreflight | None]:
-    """Validate single or paired FASTQs, checking R1/R2 read ID alignment."""
+    """Validate single or paired FASTQ/FASTA files, checking format and R1/R2 read ID alignment."""
     pf1 = preflight_fastq(r1)
     if r2 is None:
         return pf1, None
     pf2 = preflight_fastq(r2)
     if r1.resolve() == r2.resolve():
         raise StagingError(f"R1 and R2 point to the same file: {r1}")
+    if pf1.seq_format != pf2.seq_format:
+        raise StagingError(
+            f"Mixed input formats are not supported ({pf1.seq_format.upper()} vs {pf2.seq_format.upper()})."
+        )
     if pf1.first_read_id != pf2.first_read_id:
         raise StagingError(
-            f"Paired FASTQ read IDs do not match ({pf1.first_read_id!r} vs {pf2.first_read_id!r})."
+            f"Paired {pf1.seq_format.upper()} read IDs do not match ({pf1.first_read_id!r} vs {pf2.first_read_id!r})."
         )
     return pf1, pf2
 
@@ -136,27 +216,43 @@ def compute_sha256(path: Path) -> str:
         return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
-def ensure_gzip_staged(path: Path, paths: GxPaths | None = None) -> tuple[Path, bool]:
-    """Return (.gz path, created_in_staging) compressing uncompressed FASTQ deterministically onto XDG disk."""
-    if path.name.lower().endswith(".gz"):
+def ensure_gzip_staged(
+    path: Path,
+    paths: GxPaths | None = None,
+    *,
+    seq_format: str = "fastq",
+) -> tuple[Path, bool]:
+    """Return (.gz path, created_in_staging) compressing plain or bzip2 reads deterministically onto XDG disk."""
+    compression = detect_seq_compression(path)
+    if compression == "gzip" and path.name.lower().endswith(".gz"):
         return path, False
     paths = paths or get_paths()
     paths.ensure_dirs()
     raw_size = path.stat().st_size
-    need_bytes = int(raw_size * 0.45) + 500 * 1024 * 1024
+    factor = 1.15 if compression == "bzip2" else 0.45
+    need_bytes = int(raw_size * factor) + 500 * 1024 * 1024
     free_bytes = shutil.disk_usage(paths.staging_dir).free
     if free_bytes < need_bytes:
         raise StagingError(
-            f"Insufficient disk space in {paths.staging_dir} to compress {path.name} "
+            f"Insufficient disk space in {paths.staging_dir} to stage {path.name} "
             f"(free: {free_bytes / (1024**3):.2f} GB, need >= {need_bytes / (1024**3):.2f} GB)."
         )
 
     from rich.console import Console
 
-    staged = paths.staging_dir / f"{path.stem}_{os.getpid()}.fastq.gz"
+    ext = "fasta.gz" if seq_format == "fasta" else "fastq.gz"
+    base_stem = path.name[:-4] if path.name.lower().endswith(".bz2") else path.stem
+    staged = paths.staging_dir / f"{base_stem}_{os.getpid()}.{ext}"
     part = paths.staging_dir / f".{staged.name}.part"
-    with Console(stderr=True).status(f"Compressing {path.name} onto staging disk..."):
-        with path.open("rb") as src, gzip.GzipFile(part, "wb", compresslevel=3, mtime=0) as dst:
+    if compression == "gzip":
+        shutil.copyfile(path, part)
+        os.replace(part, staged)
+        return staged, True
+
+    opener = bz2.open if compression == "bzip2" else open
+    label = f"Re-compressing {path.name} (bzip2 -> gzip)" if compression == "bzip2" else f"Compressing {path.name}"
+    with Console(stderr=True).status(f"{label} onto staging disk..."):
+        with opener(path, "rb") as src, gzip.GzipFile(part, "wb", compresslevel=3, mtime=0) as dst:
             shutil.copyfileobj(src, dst, length=4 * 1024 * 1024)
     os.replace(part, staged)
     return staged, True
@@ -170,6 +266,7 @@ def upload_local_fastq_with_dedup(
     local_path: Path,
     display_name: str,
     paths: GxPaths,
+    file_type: str = "fastqsanger.gz",
 ) -> tuple[str, bool]:
     """Upload a local FASTQ.gz via two-step Tus (or reuse live SHA-256 match). Returns (hda_id, cached)."""
     from bioblend import ConnectionError as BioBlendConnectionError
@@ -246,7 +343,7 @@ def upload_local_fastq_with_dedup(
                 inputs_history_id,
                 uploader.session_id,
                 file_name=display_name,
-                file_type="fastqsanger.gz",
+                file_type=file_type,
                 to_posix_lines=False,
                 auto_decompress=False,
             )
