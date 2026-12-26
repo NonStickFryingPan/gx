@@ -230,9 +230,9 @@ def is_slow_wsl_path(path: Path, is_wsl2: bool) -> bool:
     """Return True when path sits on a Windows DrvFs /mnt/<drive> mount under WSL2."""
     if not is_wsl2:
         return False
-    resolved = str(path.expanduser().resolve())
+    resolved = str(path.expanduser().resolve()) if os.name == "posix" else path.as_posix()
     parts = resolved.split("/")
-    return len(parts) >= 3 and parts[1] == "mnt" and len(parts[2]) == 1 and parts[2].isalpha()
+    return len(parts) >= 3 and parts[0] == "" and parts[1] == "mnt" and len(parts[2]) == 1 and parts[2].isalpha()
 
 
 def probe_system(
