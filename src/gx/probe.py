@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,6 +32,15 @@ class LocalProbe:
     is_wsl2: bool
     slow_mnt_warning: bool
     local_kraken2: str | None
+    memory_pressure_avg10: float | None = None
+    swap_used_gb: float = 0.0
+    swap_total_gb: float = 0.0
+    uplink_mbps: float | None = None
+    local_metaphlan: str | None = None
+
+
+_PSI_AVG10_RE = re.compile(r"\bavg10=([0-9]+(?:\.[0-9]+)?)")
+_UPLINK_TTL_SECONDS = 86400
 
 
 def _read_int(path: Path) -> int | None:
@@ -79,6 +91,113 @@ def _read_cgroup_memory() -> tuple[int | None, int | None]:
     return None, None
 
 
+def _parse_psi_some_avg10(text: str) -> float | None:
+    """Extract `some avg10=<float>` from Linux PSI memory.pressure output."""
+    for line in text.splitlines():
+        if line.startswith("some "):
+            m = _PSI_AVG10_RE.search(line)
+            if m:
+                val = float(m.group(1))
+                return round(val, 2) if val >= 0.0 else None
+    return None
+
+
+def _read_memory_pressure_avg10() -> float | None:
+    """Read highest Linux cgroup v2 or host PSI memory pressure `some avg10` percentage."""
+    candidates: list[Path] = []
+    root = Path("/sys/fs/cgroup")
+    try:
+        for line in Path("/proc/self/cgroup").read_text(encoding="utf-8").splitlines():
+            if line.startswith("0::"):
+                rel = Path(line[3:].strip("/"))
+                cur = root / rel if str(rel) != "." else root
+                while True:
+                    p = cur / "memory.pressure"
+                    if p not in candidates:
+                        candidates.append(p)
+                    if cur == root or cur.parent == cur:
+                        break
+                    cur = cur.parent
+    except OSError:
+        pass
+    candidates.append(Path("/proc/pressure/memory"))
+
+    values: list[float] = []
+    for path in candidates:
+        try:
+            val = _parse_psi_some_avg10(path.read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        if val is not None:
+            values.append(val)
+    return max(values) if values else None
+
+
+def _read_swap_gb() -> tuple[float, float]:
+    """Return (swap_used_gb, swap_total_gb), tolerating restricted OS environments."""
+    try:
+        sw = psutil.swap_memory()
+        return round(sw.used / _GB, 2), round(sw.total / _GB, 2)
+    except (OSError, RuntimeError):
+        return 0.0, 0.0
+
+
+def load_cached_uplink_mbps(paths: GxPaths | None = None, *, ttl_seconds: int = _UPLINK_TTL_SECONDS) -> float | None:
+    """Read a recent cached client uplink speed (Mbps), returning None when missing or stale."""
+    paths = paths or get_paths()
+    cache_file = paths.cache_dir / "uplink.json"
+    if not cache_file.exists():
+        return None
+    try:
+        data = json.loads(cache_file.read_text(encoding="utf-8"))
+        ts = float(data.get("measured_at") or 0)
+        mbps = float(data.get("uplink_mbps") or 0)
+        if mbps <= 0.0 or (time.time() - ts) > ttl_seconds:
+            return None
+        return round(mbps, 2)
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def save_cached_uplink_mbps(mbps: float, paths: GxPaths | None = None) -> None:
+    """Persist measured client uplink speed (Mbps) atomically in cache_dir."""
+    if mbps <= 0.0:
+        raise ValueError("uplink_mbps must be positive.")
+    paths = paths or get_paths()
+    paths.ensure_dirs()
+    target = paths.cache_dir / "uplink.json"
+    tmp = paths.cache_dir / f".uplink.{os.getpid()}.json"
+    tmp.write_text(json.dumps({"uplink_mbps": round(mbps, 2), "measured_at": int(time.time())}) + "\n", encoding="utf-8")
+    os.replace(tmp, target)
+
+
+def measure_uplink_mbps(
+    endpoint_url: str,
+    *,
+    sample_bytes: int = 256 * 1024,
+    timeout: float = 5.0,
+    paths: GxPaths | None = None,
+) -> float | None:
+    """Actively estimate HTTP uplink Mbps with a small payload; never call eagerly on offline runs."""
+    import requests
+
+    if sample_bytes <= 0:
+        return None
+    payload = b"0" * sample_bytes
+    t0 = time.perf_counter()
+    try:
+        resp = requests.post(endpoint_url, data=payload, timeout=timeout)
+        elapsed = time.perf_counter() - t0
+        if resp.status_code >= 500 or elapsed <= 0.0:
+            return None
+    except requests.RequestException:
+        return None
+    mbps = round((sample_bytes * 8) / (elapsed * 1_000_000), 2)
+    if paths is not None and mbps > 0.0:
+        save_cached_uplink_mbps(mbps, paths=paths)
+    return mbps if mbps > 0.0 else None
+
+
 def _detect_wsl2() -> bool:
     try:
         rel = Path("/proc/sys/kernel/osrelease").read_text(encoding="utf-8")
@@ -121,14 +240,18 @@ def probe_system(
     output_dir: Path | None = None,
     input_paths: list[Path] | None = None,
     check_cwd_fallback: bool = True,
+    uplink_mbps: float | None = None,
     paths: GxPaths | None = None,
 ) -> LocalProbe:
-    """Probe live local RAM, Linux cgroup ceilings, disk space, WSL2, and kraken2."""
+    """Probe live local RAM, Linux cgroup ceilings, PSI, swap, disk space, WSL2, and local tools."""
     paths = paths or get_paths()
     paths.ensure_dirs()
 
     vm = psutil.virtual_memory()
     cg_limit, cg_avail = _read_cgroup_memory()
+    psi_avg10 = _read_memory_pressure_avg10()
+    swap_used_gb, swap_total_gb = _read_swap_gb()
+    eff_uplink = uplink_mbps if uplink_mbps is not None else load_cached_uplink_mbps(paths)
 
     eff_total_bytes = min(vm.total, cg_limit) if cg_limit is not None else vm.total
     eff_avail_bytes = min(vm.available, cg_avail) if cg_avail is not None else vm.available
@@ -162,4 +285,9 @@ def probe_system(
         is_wsl2=is_wsl2,
         slow_mnt_warning=slow_mnt,
         local_kraken2=_detect_working_binary("kraken2"),
+        memory_pressure_avg10=psi_avg10,
+        swap_used_gb=swap_used_gb,
+        swap_total_gb=swap_total_gb,
+        uplink_mbps=eff_uplink,
+        local_metaphlan=_detect_working_binary("metaphlan"),
     )
