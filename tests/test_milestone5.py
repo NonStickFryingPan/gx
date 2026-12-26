@@ -47,7 +47,8 @@ def test_dispatch_multitool_ram_time_and_psi_boundaries() -> None:
     gib = 1024**3
     assert dispatch.estimate_tool_ram_gb("megahit", input_bytes=0) == 4.0
     assert dispatch.estimate_tool_ram_gb("megahit", input_bytes=10 * gib) == 26.5
-    assert dispatch.estimate_tool_ram_gb("metaphlan", est_disk_gb=26.3, est_ram_gb=25.0, input_bytes=4 * gib) == 26.0
+    assert dispatch.estimate_tool_ram_gb("metaphlan", est_disk_gb=26.3, est_ram_gb=25.0, input_bytes=4 * gib) == 48.8
+    assert dispatch.estimate_tool_ram_gb("fasterq_dump", input_bytes=2 * gib) == 8.5
     assert dispatch.estimate_tool_ram_gb("humann", est_disk_gb=37.1, est_ram_gb=None, input_bytes=0) == round(0.85 * 37.1 + 4.0, 1)
 
     p_no_uplink = probe.LocalProbe(16.0, 12.0, 8.0, None, 8, 100.0, 100.0, False, False, None, memory_pressure_avg10=9.99)

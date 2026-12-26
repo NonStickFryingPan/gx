@@ -426,27 +426,32 @@ def resolve_ena_fastq_urls(accession: str) -> dict[str, Any] | None:
         return None
     raw_urls = [u.strip() for u in raw_ftp.split(";")]
     raw_md5s = [m.strip() for m in (row.get("fastq_md5") or "").split(";")] if row.get("fastq_md5") else []
-    entries: list[tuple[str, str]] = []
+    raw_bytes = [b.strip() for b in (row.get("fastq_bytes") or "").split(";")] if row.get("fastq_bytes") else []
+    entries: list[tuple[str, str, int]] = []
     for idx, u in enumerate(raw_urls):
         if not u:
             continue
         url = u if "://" in u else f"ftp://{u.lstrip('/')}"
         md5 = raw_md5s[idx] if idx < len(raw_md5s) else ""
-        entries.append((url, md5))
+        try:
+            nbytes = int(raw_bytes[idx]) if idx < len(raw_bytes) and raw_bytes[idx] else 0
+        except ValueError:
+            nbytes = 0
+        entries.append((url, md5, nbytes))
     if not entries:
         return None
     layout = (row.get("library_layout") or "").upper()
 
     mate_re = re.compile(r"_(?:R)?([12])(?:\.(?:fastq|fq)(?:\.gz|\.bz2)?)$", re.IGNORECASE)
     if len(entries) >= 2:
-        mates: dict[str, tuple[str, str]] = {}
-        unpaired: list[tuple[str, str]] = []
-        for url, md5 in entries:
+        mates: dict[str, tuple[str, str, int]] = {}
+        unpaired: list[tuple[str, str, int]] = []
+        for url, md5, nbytes in entries:
             m = mate_re.search(url.rsplit("/", 1)[-1])
             if m and m.group(1) not in mates:
-                mates[m.group(1)] = (url, md5)
+                mates[m.group(1)] = (url, md5, nbytes)
             else:
-                unpaired.append((url, md5))
+                unpaired.append((url, md5, nbytes))
         if layout == "SINGLE" and len(entries) == 3 and unpaired:
             entries = [unpaired[0]]
         elif "1" in mates and "2" in mates:
@@ -454,9 +459,10 @@ def resolve_ena_fastq_urls(accession: str) -> dict[str, Any] | None:
 
     return {
         "accession": row.get("run_accession", accession),
-        "urls": [u for u, _ in entries],
-        "md5s": [m for _, m in entries],
+        "urls": [u for u, _, _ in entries],
+        "md5s": [m for _, m, _ in entries],
         "layout": layout,
+        "total_bytes": sum(nb for _, _, nb in entries),
     }
 
 

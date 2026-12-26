@@ -80,7 +80,31 @@ Next benchmark phase (Months 3–4) adds cloud *de novo* assembly and AMR contig
 
 ---
 
-## 5. Campus Bandwidth Multiplier (40-Student SINES Lab)
+## 5. Empirical Dispatch Calibration (Galaxy Europe `cgroup v2 memory.peak`)
+
+Using authenticated `GET /api/jobs/{id}/metrics`, we extracted real Linux `cgroup v2 memory.peak` (anonymous RSS plus kernel page cache — the exact ceiling enforced by the Linux OOM killer), runtime, and CPU slots across **11** completed cloud jobs ([`galaxy_cgroup_traces.json`](galaxy_cgroup_traces.json), reproducible via [`calibrate_dispatch.py`](calibrate_dispatch.py)).
+
+| Run / Tool | DB (`GB` disk) | Input (`GB` gz) | Old Prior (`GB`) | **Real `cgroup v2 memory.peak` (`GiB`)** | Calibrated Est. (`GB`) | Wall (`s`) | Slots |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `fastp` (`smoke`) | — | `0.00` | `1.0` | **`0.22`** | `1.0` | `13` | `4` |
+| `kraken2` (`viral` × 2) | `0.6` | `0.00` | `1.2` | **`0.80–0.81`** | `4.5` | `6–19` | `16` |
+| `kraken2` (`standard-8`) | `7.5` | `1.96` | `9.9` | **`18.95`** *(missed!)* | `12.9` (`19.4` safe) | `130` | `16` |
+| `kraken2` (`pluspf`, `ERR2984773`) | `116.1` | `1.96` | `145.6` | **`139.25`** | `143.2` | `189` | `16` |
+| `kraken2` (`pluspf`, `SRR26839106`) | `116.1` | `6.72` | `145.6` | **`139.25`** | `143.5` | `521` | `16` |
+| `metaphlan` (`mpa-vjun23`) | `26.3` | `1.96` | `25.0` | **`47.33`** *(missed!)* | `48.3` (`72.5` safe) | `475` | `16` |
+| `bracken` (`pluspf` × 2) | — | report | — | **`0.23`** | — | `7–13` | `1` |
+| `fasterq_dump` (`ERR2984773` / `SRR26839106`) | — | `1.96` / `6.72` | — | **`8.30` / `28.00`** | `8.3` / `28.0` | `452` / `2279` | `8` |
+
+- **Key Finding 1 (`Kraken 2` is DB-bound)**: Increasing input reads `5.2×` (`1.96 GB` → `6.72 GB`) changed `PlusPF` `memory.peak` by only `213 KB` (`139.25 GiB` both runs).
+- **Key Finding 2 (`MetaPhlAn 4` exceeds wiki minimum)**: Real `cgroup v2 memory.peak` on `mpa-vjun23` reached **`47.33 GiB`**, `1.89×` the `25 GB` wiki minimum (Bowtie2 index mapping + page cache + SAM buffer).
+- **Calibration Impact (`n = 7` evaluated runs)**:
+  - **Old static priors**: `MAE = 6.52 GiB`, `RMSE = 9.73 GiB`, `MAPE = 78.1%`, **`OOM-guard recall (1.5×) = 71.4%`** (`2/7` missed: `standard-8` and `mpa-vjun23`).
+  - **Calibrated model (`dispatch.py`)**: **`MAE = 3.34 GiB` (−48.8%)**, **`RMSE = 3.76 GiB` (−61.4%)**, **`OOM-guard recall (1.5×) = 100.0%`** (`0/7` missed). *(`MAPE` rose to `186.0%` solely because the `3.8 GB` fixed intercept overpredicts `0.6 GB` `viral` runs at `4.5 GB` vs. `0.81 GiB`.)*
+- **ENA `fastq_bytes` Dry-Run Sizing**: `resolve_ena_fastq_urls` now returns `total_bytes`, so `gx pipeline --preset amr --ena ERR8977356 --dry-run` sizes `megahit` off real `4.69 GB` compressed reads (`18.6 GB` safe RAM) instead of `0 B` (`6.0 GB`). Live `ERR8977356` and `SRR26839106` AMR runs will add `megahit`, `quast`, `amrfinderplus`, `abricate`, and `plasmidfinder` traces next.
+
+---
+
+## 6. Campus Bandwidth Multiplier (40-Student SINES Lab)
 
 Running `ERR2984773` (`1.96 GB`) + `PlusPF` (`2026-10`: `89.7 GB` tar / `116.1 GB` unpacked) + `Bracken` across **40 student laptops (`8–16 GB` RAM)**:
 - **Naive Local Setup**: `40 × 91.66 GB` = **`3,666.4 GB` (`3.67 TB`)** WAN traffic $\rightarrow$ **`0%` completion** (`Exit 137` OOM).

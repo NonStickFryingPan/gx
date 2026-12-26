@@ -12,12 +12,15 @@ _SAFETY_FACTOR = 1.5
 _DEFAULT_UNKNOWN_DB_RAM_GB = 137.3
 _GB = 1024**3
 
-# Linear Peak RSS baseline priors: Peak_RSS_GB ~ a * DB_GB + b * Input_GB + c
-# Initial conservative priors pending empirical cgroup v2 memory.peak calibration.
+# Linear Peak RSS / cgroup v2 memory.peak models: Peak_GB ~ a * DB_GB + b * Input_GB + c
+# kraken2, metaphlan, and fasterq_dump calibrated against live usegalaxy.eu cgroup v2 memory.peak
+# traces (benchmarks/galaxy_cgroup_traces.json, 2026-12-26). Other tools retain initial priors
+# pending live AMR/MAG job completion.
 _TOOL_RAM_MODELS: dict[str, tuple[float, float, float, float]] = {
     # tool_name: (db_coeff_a, input_coeff_b, base_overhead_c, default_db_gb)
-    "kraken2": (1.25, 0.05, 0.5, 109.4),
-    "metaphlan": (1.0, 0.25, 2.0, 26.3),
+    "kraken2": (1.20, 0.05, 3.8, 109.4),
+    "metaphlan": (1.80, 0.25, 0.5, 26.3),
+    "fasterq_dump": (0.0, 4.14, 0.2, 0.0),
     "humann": (0.85, 0.5, 4.0, 37.1),
     "fastp": (0.0, 0.5, 1.0, 0.0),
     "megahit": (0.0, 2.5, 1.5, 0.0),
@@ -124,6 +127,9 @@ def estimate_tool_ram_gb(
     a, b, c, default_db_gb = _TOOL_RAM_MODELS[key]
     if key == "megahit":
         return round(max(4.0, b * input_gb + c), 1)
+    if key == "metaphlan" and est_disk_gb is not None:
+        # Never allow wiki-minimum est_ram_gb to underpredict measured cgroup v2 peak.
+        return round(max((est_ram_gb or 0.0) + b * input_gb, a * est_disk_gb + b * input_gb + c), 1)
     if est_ram_gb is not None:
         return round(est_ram_gb + b * input_gb, 1)
     if est_disk_gb is not None:

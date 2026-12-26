@@ -2384,7 +2384,14 @@ def _run_galaxy_dag(
         humann_prot_db=humann_prot_db,
         paths=paths,
     )
-    local_bytes = sum(p.stat().st_size for p in local_files if p.exists())
+    prefetched_ena_info = None
+    if sra and not resume_run:
+        prefetched_ena_info = resolve_ena_fastq_urls(sra)
+    local_bytes = (
+        int((prefetched_ena_info or {}).get("total_bytes") or 0)
+        if sra and not resume_run
+        else sum(p.stat().st_size for p in local_files if p.exists())
+    )
     plan_steps = plan_pipeline_steps(probe, steps, input_bytes=local_bytes, db_disks_gb=db_disks, db_rams_gb=db_rams)
 
     server_host = target_srv.split("://", 1)[-1].split("/", 1)[0]
@@ -2527,7 +2534,7 @@ def _run_galaxy_dag(
                 need_reads = any(s in steps for s in ("fastp", "kraken2", "metaphlan", "humann", "megahit", "bowtie2"))
                 if need_reads:
                     if sra:
-                        ena_info = resolve_ena_fastq_urls(sra)
+                        ena_info = prefetched_ena_info if prefetched_ena_info is not None else resolve_ena_fastq_urls(sra)
                         fetched = False
                         if ena_info:
                             try:
