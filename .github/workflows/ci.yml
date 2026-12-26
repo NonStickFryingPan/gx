@@ -30,7 +30,13 @@ jobs:
       - name: Run offline test suite
         env:
           GX_RUN_LIVE: "0"
-        run: pytest -v
+        shell: bash
+        run: |
+          set -o pipefail
+          pytest -v --tb=short 2>&1 | tee pytest.log || {
+            python -c "import pathlib; lines = [x for x in pathlib.Path('pytest.log').read_text(encoding='utf-8', errors='replace').splitlines() if x.startswith(('FAILED ', 'ERROR ', 'E   '))][:25]; [print(f'::error::{l}') for l in lines]"
+            exit 1
+          }
 
       - name: Verify lazy CLI cold-start imports
         run: |

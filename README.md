@@ -25,11 +25,16 @@ gx-kraken2 --ena ERR2984773 --db pluspf --dry-run
 # Build a self-contained offline HTML taxonomy and diversity dashboard in under 100 ms
 gx viz benchmarks/zymo_err2984773.report -o docs/zymo_std8_viz.html
 
+# Run an end-to-end reproducible pipeline (fastp, Kraken 2, Bracken, MetaPhlAn 4, MEGAHIT, MetaQUAST, AMR, MAGs)
+gx pipeline --preset full --ena ERR2984773 --dry-run
+gx pipeline --preset profile --ena ERR2984773 --out-dir zymo_run --export-rocrate
+gx export <RUN_ID> -o run.rocrate.zip
+
 # Launch the interactive fuzzy picker for local FASTQ pairs and databases
 gx-kraken2
 ```
 
-For authentication, cache inspection, system readiness, job recovery, and cleanup, gx provides subcommands including gx auth login|status|config|logout, gx cache sync|list, gx doctor, gx status, gx attach, and gx clean.
+Each pipeline stage also runs on its own via `gx-fastp`, `gx-kraken2`, `gx-metaphlan`, `gx-humann`, `gx-megahit`, `gx-quast`, `gx-amr`, and `gx-mag`. For authentication, cache inspection, system readiness, job recovery, and cleanup, gx provides `gx auth login|status|config|logout`, `gx cache sync|list`, `gx doctor`, `gx status`, `gx attach`, `gx export`, and `gx clean`.
 
 ## Smart CLI behavior
 

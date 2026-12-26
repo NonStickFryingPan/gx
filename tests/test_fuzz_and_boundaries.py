@@ -19,9 +19,10 @@ from gx import cache, dispatch, local_runner, picker, probe, staging
 # ---------------------------------------------------------------------------
 
 
-def test_dispatch_exact_boundary_and_cgroup_reserve() -> None:
+def test_dispatch_exact_boundary_and_cgroup_reserve(tmp_path: Path) -> None:
     # Exact boundary: Standard-8 -> est_ram=9.9 -> safe_ram=round(9.9*1.5, 1)=14.9 GB
-    local_db = Path("/tmp")  # existing dir check only
+    local_db = tmp_path / "k2_db"
+    local_db.mkdir()
     p_below = probe.LocalProbe(32.0, 20.0, 14.8, None, 8, 100.0, 100.0, False, False, "/usr/bin/kraken2")
     p_exact = probe.LocalProbe(32.0, 20.0, 14.9, None, 8, 100.0, 100.0, False, False, "/usr/bin/kraken2")
 
@@ -49,7 +50,7 @@ def test_dispatch_exact_boundary_and_cgroup_reserve() -> None:
 )
 def test_dispatch_monotonicity_property(disk_gb: float, ram1: float, delta: float) -> None:
     ram2 = ram1 + delta
-    local_db = Path("/tmp")
+    local_db = Path(__file__).parent
     p1 = probe.LocalProbe(512.0, ram1 + 5.0, ram1, None, 8, 500.0, 500.0, False, False, "/usr/bin/kraken2")
     p2 = probe.LocalProbe(512.0, ram2 + 5.0, ram2, None, 8, 500.0, 500.0, False, False, "/usr/bin/kraken2")
     d1 = dispatch.plan_kraken2_dispatch(p1, db_label="db", est_disk_gb=disk_gb, est_ram_gb=None, input_mode="local", local_db_path=local_db)
