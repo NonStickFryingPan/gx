@@ -76,9 +76,12 @@ def main() -> None:
     a_k2, c_k2 = _ols_simple([r["db_disk_gb"] for r in k2], [r["memory_peak_bytes"] / _GIB for r in k2])
     print(f"\nOLS fit kraken2 (n={len(k2)}): memory.peak_GiB = {a_k2:.3f} * DB_GB + {c_k2:.2f}")
 
-    # Fit fasterq_dump cgroup peak vs compressed input (GB)
-    a_fq, c_fq = _ols_simple([r["input_gz_gb"] for r in fq], [r["memory_peak_bytes"] / _GIB for r in fq])
-    print(f"OLS fit fasterq_dump (n={len(fq)}): memory.peak_GiB = {a_fq:.3f} * Input_GB + {c_fq:.2f}")
+    # Fit input-scaled tools vs compressed input (GB)
+    for tool_name in ("fasterq_dump", "fastp", "megahit"):
+        sub = [r for r in traces if r["tool"] == tool_name]
+        if len(sub) >= 2:
+            a_t, c_t = _ols_simple([r["input_gz_gb"] for r in sub], [r["memory_peak_bytes"] / _GIB for r in sub])
+            print(f"OLS fit {tool_name} (n={len(sub)}): memory.peak_GiB = {a_t:.3f} * Input_GB + {c_t:.2f}")
 
     # Compare old static priors vs newly calibrated dispatch.py linear models
     old_m = _metrics(eval_rows, lambda r: float(r["old_prior_gb"]))

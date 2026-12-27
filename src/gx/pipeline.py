@@ -324,6 +324,18 @@ def execute_galaxy_pipeline(
             return str(refs["forward_hda_id"])
         return str(refs["reads_ref_id"])
 
+    def _run_or_attach(step_name: str, submit_fn: Callable[[], str]) -> str:
+        in_flight = pstate.get("in_flight")
+        if isinstance(in_flight, dict) and in_flight.get("step") == step_name and in_flight.get("job_id"):
+            job_id = str(in_flight["job_id"])
+        else:
+            job_id = submit_fn()
+            pstate["in_flight"] = {"step": step_name, "job_id": job_id}
+            pstate["last_job_id"] = job_id
+            _checkpoint("running")
+        poller(gi, run_id=run_id, job_id=job_id, history_id=history_id, server_url=server_url, paths=paths, step_name=step_name)
+        return job_id
+
     _checkpoint("running")
 
     for step in steps:
@@ -335,8 +347,7 @@ def execute_galaxy_pipeline(
             hdca = _paired_hdca_for_reads()
             is_pc = bool(hdca)
             in_ref = hdca if is_pc else str(refs["reads_ref_id"])
-            jid = submit_fastp_job(gi, history_id=history_id, fastp_tool_id=tid, input_ref_id=in_ref, is_paired_collection=is_pc)
-            poller(gi, run_id=run_id, job_id=jid, history_id=history_id, server_url=server_url, paths=paths, step_name=step)
+            jid = _run_or_attach(step, lambda: submit_fastp_job(gi, history_id=history_id, fastp_tool_id=tid, input_ref_id=in_ref, is_paired_collection=is_pc))
             jpath = out_dir / f"{sample_label}.fastp.json"
             hpath = out_dir / f"{sample_label}.fastp.html"
             trim_id, trim_is_pc = extract_fastp_outputs(gi, history_id=history_id, job_id=jid, report_json_path=jpath, report_html_path=hpath)
@@ -357,15 +368,17 @@ def execute_galaxy_pipeline(
                 raise GalaxyRunError("Missing Kraken2 DB ID for pipeline step 'kraken2'.")
             hdca = _paired_hdca_for_reads()
             is_paired = bool(hdca)
-            jid = submit_kraken2_job(
-                gi,
-                history_id=history_id,
-                kraken2_tool_id=tid,
-                db_id=db_id,
-                input_ref_id=hdca if is_paired else str(refs["reads_ref_id"]),
-                is_paired=is_paired,
+            jid = _run_or_attach(
+                step,
+                lambda: submit_kraken2_job(
+                    gi,
+                    history_id=history_id,
+                    kraken2_tool_id=tid,
+                    db_id=db_id,
+                    input_ref_id=hdca if is_paired else str(refs["reads_ref_id"]),
+                    is_paired=is_paired,
+                ),
             )
-            poller(gi, run_id=run_id, job_id=jid, history_id=history_id, server_url=server_url, paths=paths, step_name=step)
             rpath = out_dir / f"{sample_label}.kraken2.report"
             spath = out_dir / f"{sample_label}.kraken2.summary.tsv"
             rep_hda, _ = extract_and_download_report(gi, history_id=history_id, job_id=jid, target_path=rpath)
@@ -390,8 +403,7 @@ def execute_galaxy_pipeline(
                 _checkpoint("running")
                 continue
             tid = _require_tool(step)
-            jid = submit_bracken_job(gi, history_id=history_id, bracken_tool_id=tid, report_hda_id=str(rep_hda), kmer_distr_id=brk_db)
-            poller(gi, run_id=run_id, job_id=jid, history_id=history_id, server_url=server_url, paths=paths, step_name=step)
+            jid = _run_or_attach(step, lambda: submit_bracken_job(gi, history_id=history_id, bracken_tool_id=tid, report_hda_id=str(rep_hda), kmer_distr_id=brk_db))
             bpath = out_dir / f"{sample_label}.bracken.tsv"
             extract_bracken_output(gi, history_id=history_id, job_id=jid, target_path=bpath)
             pstate["artifacts"]["bracken_tsv"] = str(bpath)
@@ -401,17 +413,19 @@ def execute_galaxy_pipeline(
             mpa_db = resolved_dbs.get("metaphlan")
             if not mpa_db:
                 raise GalaxyRunError("Missing MetaPhlAn DB ID for pipeline step 'metaphlan'.")
-            jid = submit_metaphlan_job(
-                gi,
-                history_id=history_id,
-                metaphlan_tool_id=tid,
-                db_id=mpa_db,
-                input_ref_id=str(refs["reads_ref_id"]),
-                input_r2_id=refs.get("reads_r2_id"),
-                is_paired_collection=bool(refs.get("reads_is_paired_col")),
-                sample_id=sample_label,
+            jid = _run_or_attach(
+                step,
+                lambda: submit_metaphlan_job(
+                    gi,
+                    history_id=history_id,
+                    metaphlan_tool_id=tid,
+                    db_id=mpa_db,
+                    input_ref_id=str(refs["reads_ref_id"]),
+                    input_r2_id=refs.get("reads_r2_id"),
+                    is_paired_collection=bool(refs.get("reads_is_paired_col")),
+                    sample_id=sample_label,
+                ),
             )
-            poller(gi, run_id=run_id, job_id=jid, history_id=history_id, server_url=server_url, paths=paths, step_name=step)
             mpath = out_dir / f"{sample_label}.metaphlan.tsv"
             spath = out_dir / f"{sample_label}.metaphlan.summary.tsv"
             extract_metaphlan_output(gi, history_id=history_id, job_id=jid, target_path=mpath)
@@ -434,31 +448,35 @@ def execute_galaxy_pipeline(
                 raise GalaxyRunError("HUMAnN 3 requires explicit metaphlan, humann (ChocoPhlAn), and humann_protein (UniRef) DB IDs.")
             if refs.get("reads_is_paired_col") or refs.get("reads_r2_id"):
                 pstate["warnings"].append("HUMAnN 3 Galaxy wrapper accepts one FASTQ dataset; using forward/R1 reads.")
-            jid = submit_humann_job(
-                gi,
-                history_id=history_id,
-                humann_tool_id=tid,
-                reads_hda_id=_single_hda_for_reads(),
-                metaphlan_db_id=mpa_db,
-                nucleotide_db_id=nuc_db,
-                protein_db_id=prot_db,
+            jid = _run_or_attach(
+                step,
+                lambda: submit_humann_job(
+                    gi,
+                    history_id=history_id,
+                    humann_tool_id=tid,
+                    reads_hda_id=_single_hda_for_reads(),
+                    metaphlan_db_id=mpa_db,
+                    nucleotide_db_id=nuc_db,
+                    protein_db_id=prot_db,
+                ),
             )
-            poller(gi, run_id=run_id, job_id=jid, history_id=history_id, server_url=server_url, paths=paths, step_name=step)
             saved = extract_humann_outputs(gi, history_id=history_id, job_id=jid, out_prefix=out_dir / f"{sample_label}.humann")
             for k, p in saved.items():
                 pstate["artifacts"][f"humann_{k}"] = str(p)
 
         elif step == "megahit":
             tid = _require_tool(step)
-            jid = submit_megahit_job(
-                gi,
-                history_id=history_id,
-                megahit_tool_id=tid,
-                input_ref_id=str(refs["reads_ref_id"]),
-                input_r2_id=refs.get("reads_r2_id"),
-                is_paired_collection=bool(refs.get("reads_is_paired_col")),
+            jid = _run_or_attach(
+                step,
+                lambda: submit_megahit_job(
+                    gi,
+                    history_id=history_id,
+                    megahit_tool_id=tid,
+                    input_ref_id=str(refs["reads_ref_id"]),
+                    input_r2_id=refs.get("reads_r2_id"),
+                    is_paired_collection=bool(refs.get("reads_is_paired_col")),
+                ),
             )
-            poller(gi, run_id=run_id, job_id=jid, history_id=history_id, server_url=server_url, paths=paths, step_name=step)
             cpath = out_dir / f"{sample_label}.contigs.fa" if download_contigs else None
             contigs_id, _ = extract_megahit_outputs(gi, history_id=history_id, job_id=jid, contigs_path=cpath)
             refs["contigs_hda_id"] = contigs_id
@@ -469,8 +487,7 @@ def execute_galaxy_pipeline(
             if not refs.get("contigs_hda_id"):
                 raise GalaxyRunError("Pipeline step 'quast' requires assembled contigs from 'megahit'.")
             tid = _require_tool(step)
-            jid = submit_quast_job(gi, history_id=history_id, quast_tool_id=tid, contigs_hda_id=str(refs["contigs_hda_id"]), metagenome=True)
-            poller(gi, run_id=run_id, job_id=jid, history_id=history_id, server_url=server_url, paths=paths, step_name=step)
+            jid = _run_or_attach(step, lambda: submit_quast_job(gi, history_id=history_id, quast_tool_id=tid, contigs_hda_id=str(refs["contigs_hda_id"]), metagenome=True))
             tpath = out_dir / f"{sample_label}.metaquast.tsv"
             hpath = out_dir / f"{sample_label}.metaquast.html"
             extract_quast_outputs(gi, history_id=history_id, job_id=jid, tabular_path=tpath, html_path=hpath)
@@ -486,8 +503,7 @@ def execute_galaxy_pipeline(
             db_id = resolved_dbs.get("amrfinderplus")
             if not db_id:
                 raise GalaxyRunError("Missing AMRFinderPlus DB ID.")
-            jid = submit_amrfinderplus_job(gi, history_id=history_id, amrfinder_tool_id=tid, contigs_hda_id=str(refs["contigs_hda_id"]), db_id=db_id)
-            poller(gi, run_id=run_id, job_id=jid, history_id=history_id, server_url=server_url, paths=paths, step_name=step)
+            jid = _run_or_attach(step, lambda: submit_amrfinderplus_job(gi, history_id=history_id, amrfinder_tool_id=tid, contigs_hda_id=str(refs["contigs_hda_id"]), db_id=db_id))
             apath = out_dir / f"{sample_label}.amrfinderplus.tsv"
             extract_amrfinderplus_outputs(gi, history_id=history_id, job_id=jid, report_path=apath)
             pstate["artifacts"]["amrfinderplus_tsv"] = str(apath)
@@ -497,8 +513,7 @@ def execute_galaxy_pipeline(
             if not refs.get("contigs_hda_id"):
                 raise GalaxyRunError("Pipeline step 'abricate' requires assembled contigs from 'megahit'.")
             tid = _require_tool(step)
-            jid = submit_abricate_job(gi, history_id=history_id, abricate_tool_id=tid, contigs_hda_id=str(refs["contigs_hda_id"]), db=abricate_db)
-            poller(gi, run_id=run_id, job_id=jid, history_id=history_id, server_url=server_url, paths=paths, step_name=step)
+            jid = _run_or_attach(step, lambda: submit_abricate_job(gi, history_id=history_id, abricate_tool_id=tid, contigs_hda_id=str(refs["contigs_hda_id"]), db=abricate_db))
             apath = out_dir / f"{sample_label}.abricate.{abricate_db}.tsv"
             extract_abricate_outputs(gi, history_id=history_id, job_id=jid, report_path=apath)
             pstate["artifacts"][f"abricate_{abricate_db}_tsv"] = str(apath)
@@ -511,8 +526,7 @@ def execute_galaxy_pipeline(
             db_id = resolved_dbs.get("plasmidfinder")
             if not db_id:
                 raise GalaxyRunError("Missing PlasmidFinder DB ID.")
-            jid = submit_plasmidfinder_job(gi, history_id=history_id, plasmidfinder_tool_id=tid, contigs_hda_id=str(refs["contigs_hda_id"]), db_id=db_id)
-            poller(gi, run_id=run_id, job_id=jid, history_id=history_id, server_url=server_url, paths=paths, step_name=step)
+            jid = _run_or_attach(step, lambda: submit_plasmidfinder_job(gi, history_id=history_id, plasmidfinder_tool_id=tid, contigs_hda_id=str(refs["contigs_hda_id"]), db_id=db_id))
             ppath = out_dir / f"{sample_label}.plasmidfinder.tsv"
             extract_plasmidfinder_outputs(gi, history_id=history_id, job_id=jid, report_path=ppath)
             pstate["artifacts"]["plasmidfinder_tsv"] = str(ppath)
@@ -524,15 +538,17 @@ def execute_galaxy_pipeline(
             db_id = resolved_dbs.get("kraken2")
             if not db_id:
                 raise GalaxyRunError("Missing Kraken2 DB ID for contig host tagging.")
-            jid = submit_kraken2_job(
-                gi,
-                history_id=history_id,
-                kraken2_tool_id=tid,
-                db_id=db_id,
-                input_ref_id=str(refs["contigs_hda_id"]),
-                is_paired=False,
+            jid = _run_or_attach(
+                step,
+                lambda: submit_kraken2_job(
+                    gi,
+                    history_id=history_id,
+                    kraken2_tool_id=tid,
+                    db_id=db_id,
+                    input_ref_id=str(refs["contigs_hda_id"]),
+                    is_paired=False,
+                ),
             )
-            poller(gi, run_id=run_id, job_id=jid, history_id=history_id, server_url=server_url, paths=paths, step_name=step)
             rpath = out_dir / f"{sample_label}.contigs.kraken2.report"
             extract_and_download_report(gi, history_id=history_id, job_id=jid, target_path=rpath)
             pstate["artifacts"]["contig_kraken2_report"] = str(rpath)
@@ -544,8 +560,7 @@ def execute_galaxy_pipeline(
             if not hdca:
                 raise GalaxyRunError("Pipeline step 'bowtie2' requires paired reads for MAG coverage mapping.")
             tid = _require_tool(step)
-            jid = submit_bowtie2_job(gi, history_id=history_id, bowtie2_tool_id=tid, contigs_hda_id=str(refs["contigs_hda_id"]), paired_hdca_id=hdca)
-            poller(gi, run_id=run_id, job_id=jid, history_id=history_id, server_url=server_url, paths=paths, step_name=step)
+            jid = _run_or_attach(step, lambda: submit_bowtie2_job(gi, history_id=history_id, bowtie2_tool_id=tid, contigs_hda_id=str(refs["contigs_hda_id"]), paired_hdca_id=hdca))
             outputs, _ = _extract_job_outputs(gi, jid)
             bam_info = outputs.get("output")
             if not isinstance(bam_info, dict) or not bam_info.get("id"):
@@ -556,8 +571,7 @@ def execute_galaxy_pipeline(
             if not refs.get("sorted_bam_hda_id"):
                 raise GalaxyRunError("Pipeline step 'jgi_depths' requires sorted BAM from 'bowtie2'.")
             tid = _require_tool(step)
-            jid = submit_jgi_depths_job(gi, history_id=history_id, jgi_tool_id=tid, sorted_bam_hda_id=str(refs["sorted_bam_hda_id"]))
-            poller(gi, run_id=run_id, job_id=jid, history_id=history_id, server_url=server_url, paths=paths, step_name=step)
+            jid = _run_or_attach(step, lambda: submit_jgi_depths_job(gi, history_id=history_id, jgi_tool_id=tid, sorted_bam_hda_id=str(refs["sorted_bam_hda_id"])))
             outputs, _ = _extract_job_outputs(gi, jid)
             d_info = outputs.get("outputDepth")
             if not isinstance(d_info, dict) or not d_info.get("id"):
@@ -568,14 +582,16 @@ def execute_galaxy_pipeline(
             if not refs.get("contigs_hda_id") or not refs.get("depth_hda_id"):
                 raise GalaxyRunError("Pipeline step 'metabat2' requires contigs and coverage depth file.")
             tid = _require_tool(step)
-            jid = submit_metabat2_job(
-                gi,
-                history_id=history_id,
-                metabat2_tool_id=tid,
-                contigs_hda_id=str(refs["contigs_hda_id"]),
-                depth_hda_id=str(refs["depth_hda_id"]),
+            jid = _run_or_attach(
+                step,
+                lambda: submit_metabat2_job(
+                    gi,
+                    history_id=history_id,
+                    metabat2_tool_id=tid,
+                    contigs_hda_id=str(refs["contigs_hda_id"]),
+                    depth_hda_id=str(refs["depth_hda_id"]),
+                ),
             )
-            poller(gi, run_id=run_id, job_id=jid, history_id=history_id, server_url=server_url, paths=paths, step_name=step)
             _, collections = _extract_job_outputs(gi, jid)
             bins_col = collections.get("bins")
             if not isinstance(bins_col, dict) or not bins_col.get("id"):
@@ -592,8 +608,7 @@ def execute_galaxy_pipeline(
                 continue
             tid = _require_tool(step)
             db_id = resolved_dbs.get("checkm2") or "1.0.2"
-            jid = submit_checkm2_job(gi, history_id=history_id, checkm2_tool_id=tid, bin_hda_ids=bin_ids, db_id=db_id)
-            poller(gi, run_id=run_id, job_id=jid, history_id=history_id, server_url=server_url, paths=paths, step_name=step)
+            jid = _run_or_attach(step, lambda: submit_checkm2_job(gi, history_id=history_id, checkm2_tool_id=tid, bin_hda_ids=bin_ids, db_id=db_id))
             qpath = out_dir / f"{sample_label}.checkm2.tsv"
             extract_checkm2_outputs(gi, history_id=history_id, job_id=jid, quality_path=qpath)
             pstate["artifacts"]["checkm2_tsv"] = str(qpath)
@@ -602,6 +617,7 @@ def execute_galaxy_pipeline(
         else:
             raise ValueError(f"Unsupported pipeline step: {step}")
 
+        pstate.pop("in_flight", None)
         pstate["job_ids"][step] = jid
         pstate["last_job_id"] = jid
         completed.append(step)

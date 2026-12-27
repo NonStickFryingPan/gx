@@ -45,8 +45,8 @@ def test_probe_psi_and_uplink_cache(isolated_env: paths.GxPaths) -> None:
 
 def test_dispatch_multitool_ram_time_and_psi_boundaries() -> None:
     gib = 1024**3
-    assert dispatch.estimate_tool_ram_gb("megahit", input_bytes=0) == 4.0
-    assert dispatch.estimate_tool_ram_gb("megahit", input_bytes=10 * gib) == 26.5
+    assert dispatch.estimate_tool_ram_gb("megahit", input_bytes=0) == 6.2
+    assert dispatch.estimate_tool_ram_gb("megahit", input_bytes=10 * gib) == 66.8
     assert dispatch.estimate_tool_ram_gb("metaphlan", est_disk_gb=26.3, est_ram_gb=25.0, input_bytes=4 * gib) == 48.8
     assert dispatch.estimate_tool_ram_gb("fasterq_dump", input_bytes=2 * gib) == 8.5
     assert dispatch.estimate_tool_ram_gb("humann", est_disk_gb=37.1, est_ram_gb=None, input_bytes=0) == round(0.85 * 37.1 + 4.0, 1)

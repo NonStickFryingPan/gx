@@ -303,6 +303,34 @@ def test_full_pipeline_manifest_resume_and_rocrate_export(isolated_env: paths.Gx
         actual_sha = hashlib.sha256((out_dir / fname).read_bytes()).hexdigest()
         assert actual_sha == expected_sha
 
+    # Verify in-flight job checkpoint re-attaches without re-submitting `run_tool`
+    submitted.clear()
+    in_flight_state = {
+        **resume_state,
+        "completed_steps": ["fastp", "kraken2", "bracken", "metaphlan"],
+        "in_flight": {"step": "megahit", "job_id": "existing_megahit_job_99"},
+    }
+    polled_ids: list[str] = []
+    pipeline.execute_galaxy_pipeline(
+        FakePipelineGI(),
+        run_id="pipe_inflight",
+        server_url="https://usegalaxy.eu",
+        history_id="h_pipe",
+        sample_label="zymo",
+        steps=("fastp", "kraken2", "bracken", "metaphlan", "megahit"),
+        reads_ref_id="hda_r1",
+        is_paired_collection=False,
+        r2_hda_id="hda_r2",
+        resolved_tools=tools,
+        resolved_dbs=dbs,
+        out_dir=out_dir,
+        paths=isolated_env,
+        resume_state=in_flight_state,
+        poll_fn=lambda *_a, **kw: (polled_ids.append(kw["job_id"]), {"state": "ok"})[1],
+    )
+    assert polled_ids == ["existing_megahit_job_99"]
+    assert "t_megahit" not in submitted
+
     # Export RO-Crate 1.1 zip and verify structure
     crate_zip = tmp_path / "zymo.rocrate.zip"
     pipeline.build_rocrate_zip("pipe1", crate_zip, paths=isolated_env)
